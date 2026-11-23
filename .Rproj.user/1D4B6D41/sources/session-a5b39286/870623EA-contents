@@ -1,0 +1,213 @@
+#!/usr/bin/env Rscript
+# Local, non-Docker entry point; designed to be placed in the root of the
+# 3dTrees-earth/3dtrees-pc-standard repository, alongside src/ and geodata/.
+
+# options(python_cmd ="C:/Users/ycao642/AppData/Local/Microsoft/WindowsApps/python.exe")
+local_script_dir <- function() {
+  cmd <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
+  if (length(cmd) == 0L) stop("Run this file with Rscript run_local.R.")
+  # dirname(normalizePath(sub("^--file=", "", cmd[[1]]), mustWork = TRUE))
+}
+repo_dir <- local_script_dir()
+src_dir <- file.path(repo_dir, "src")
+geodata_dir <- file.path(repo_dir, "geodata")
+for (p in c(file.path(src_dir, "run_single.R"),
+            file.path(src_dir, "run_collection.R"),
+            file.path(src_dir, "helper_functions.R"),
+            file.path(repo_dir, "local", "processing.R"))) {
+  if (!file.exists(p)) stop("Required file is missing: ", p)
+}
+required <- c("lidR", "sf", "jsonlite", "logger", "argparse", "data.table", "dbscan")
+missing <- required[!vapply(required, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing)) stop("Install missing R packages: ", paste(missing, collapse = ", "))
+suppressPackageStartupMessages({library(lidR); library(sf); library(logger); library(data.table)})
+source(file.path(src_dir, "helper_functions.R"), local = TRUE)
+source(file.path(repo_dir, "local", "processing.R"), local = TRUE)
+
+parser <- argparse::ArgumentParser(
+  description = "Run the existing 3DTrees R standardizer locally, optionally followed by SOR and normalization. No Docker."
+)
+parser$add_argument("--dataset-path", required = TRUE, help = "LAS/LAZ input file (single_file) or folder (collection)")
+parser$add_argument("--output-dir", required = TRUE, help = "Output folder (created if needed)")
+parser$add_argument("--method", choices = c("single_file", "collection"), default = "single_file")
+parser$add_argument("--collection-action", choices = c("check", "standardize"), default = "check",
+                    help = "check is the upstream read-only collection mode; standardize also processes each file")
+parser$add_argument("--min-density", type = "integer", default = 10L)
+parser$add_argument("--removeable-attributes", nargs = "*", default = character(0),
+                    help = "Columns to drop in original single-file standardizer (upstream spelling preserved)")
+parser$add_argument("--approx-lon", type = "double", default = NA_real_)
+parser$add_argument("--approx-lat", type = "double", default = NA_real_)
+parser$add_argument("--sor", action = "store_true", default = FALSE,
+                    help = "Enable 3D Statistical Outlier Removal before normalization")
+parser$add_argument("--sor-k", type = "integer", default = 20L)
+parser$add_argument("--sor-sd-multiplier", type = "double", default = 2)
+parser$add_argument("--max-sor-removed", type = "double", default = 0.5,
+                    help = "Abort if SOR would remove more than this fraction (default 0.5)")
+parser$add_argument("--normalize", choices = c("none", "ground", "z-min"), default = "none",
+                    help = "ground = height above class-2 TIN; z-min = subtract cloud min(Z)")
+parser$add_argument("--overwrite", action = "store_true", default = FALSE)
+parser$add_argument("--continue-on-error", action = "store_true", default = FALSE)
+opts <- parser$parse_args()
+
+if (!file.exists(opts$dataset_path)) stop("Input does not exist: ", opts$dataset_path)
+if (opts$method == "single_file" && dir.exists(opts$dataset_path)) stop("Single-file mode needs an LAS/LAZ file.")
+if (opts$method == "collection" && !dir.exists(opts$dataset_path)) stop("Collection mode needs a folder.")
+if (opts$method == "single_file" && !grepl("\\.la[sz]$", opts$dataset_path, ignore.case = TRUE)) stop("Input must be .las or .laz.")
+if (opts$method == "collection" && opts$collection_action == "check" && (opts$sor || opts$normalize != "none")) {
+  stop("Collection check is read-only. Set --collection-action standardize to use --sor or --normalize.")
+}
+if (xor(is.na(opts$approx_lon), is.na(opts$approx_lat))) stop("Use --approx-lon and --approx-lat together.")
+if (!is.na(opts$approx_lon) && (!is.finite(opts$approx_lon) || abs(opts$approx_lon) > 180)) stop("Invalid longitude.")
+if (!is.na(opts$approx_lat) && (!is.finite(opts$approx_lat) || abs(opts$approx_lat) > 90)) stop("Invalid latitude.")
+if (opts$sor_k < 1L || !is.finite(opts$sor_sd_multiplier) || opts$sor_sd_multiplier < 0 ||
+    !is.finite(opts$max_sor_removed) || opts$max_sor_removed < 0 || opts$max_sor_removed >= 1) {
+  stop("Invalid SOR parameters. k >= 1, sd multiplier >= 0, max removal fraction in [0,1).")
+}
+dir.create(opts$output_dir, recursive = TRUE, showWarnings = FALSE)
+output_folder <- normalizePath(opts$output_dir, mustWork = TRUE)
+input_path <- normalizePath(opts$dataset_path, mustWork = TRUE)
+if (opts$method == "collection" && identical(input_path, output_folder) && opts$collection_action == "standardize") {
+  stop("Collection output directory must differ from the source directory.")
+}
+
+# Upstream R sources reference geodata through the Docker-only /src/geodata
+# location. Change exactly that string in memory; the upstream source on disk
+# remains unchanged. Also keeps the upstream Docker workflow unaffected.
+run_upstream <- function(filename, target_env = parent.frame()) {
+  lines <- readLines(file.path(src_dir, filename), warn = FALSE, encoding = "UTF-8")
+  actual_dir <- gsub("\\\\", "/", normalizePath(geodata_dir, mustWork = TRUE))
+  lines <- gsub("/src/geodata/", paste0(actual_dir, "/"), lines, fixed = TRUE)
+  eval(parse(text = lines, keep.source = FALSE), envir = target_env)
+  invisible(NULL)
+}
+
+args <- list(
+  min_density = opts$min_density,
+  removeable_attributes = opts$removeable_attributes,
+  approx_lon = opts$approx_lon,
+  approx_lat = opts$approx_lat,
+  output_dir = output_folder
+)
+
+write_json_atomic <- function(x, path) {
+  temporary <- tempfile(pattern = ".tmp_metadata_", tmpdir = dirname(path), fileext = ".json")
+  on.exit(unlink(temporary), add = TRUE)
+  jsonlite::write_json(x, temporary, pretty = TRUE, auto_unbox = TRUE, na = "null", null = "null")
+  if (file.exists(path)) unlink(path)
+  if (!file.rename(temporary, path)) stop("Could not commit JSON metadata: ", path)
+}
+
+# Ensure WGS84 hull describes the post-SOR XY extent, not just the original.
+refresh_wgs84_hull <- function(las, hull_path) {
+  if (!file.exists(hull_path)) return(invisible(FALSE))
+  xy <- as.matrix(las@data[, c("X", "Y"), with = FALSE])
+  if (nrow(xy) < 3L) stop("Cannot construct hull with fewer than three points.")
+  indices <- chull(xy)
+  if (length(indices) < 3L) stop("Cannot construct hull from collinear XY points.")
+  ring <- rbind(xy[indices, , drop = FALSE], xy[indices[[1]], , drop = FALSE])
+  hull <- sf::st_sf(geometry = sf::st_sfc(sf::st_polygon(list(ring)), crs = sf::st_crs(las)))
+  hull <- sf::st_transform(hull, 4326)
+  temp <- tempfile(pattern = ".tmp_hull_", tmpdir = dirname(hull_path), fileext = ".geojson")
+  on.exit(unlink(temp), add = TRUE)
+  suppressWarnings(sf::st_write(hull, temp, quiet = TRUE, delete_dsn = TRUE))
+  if (file.exists(hull_path)) unlink(hull_path)
+  if (!file.rename(temp, hull_path)) stop("Could not commit updated hull GeoJSON.")
+  invisible(TRUE)
+}
+
+process_one <- function(filepath) {
+  oldwd <- getwd()
+  on.exit(setwd(oldwd), add = TRUE)
+  f <- filepath
+  fname <- sub("\\.la[sz]$", "", basename(filepath), ignore.case = TRUE)
+  dest_dir <- if (opts$method == "collection") file.path(output_folder, "standardized") else output_folder
+  dir.create(dest_dir, recursive = TRUE, showWarnings = FALSE)
+  output_folder <- normalizePath(dest_dir, mustWork = TRUE)
+  target <- file.path(output_folder, paste0(fname, ".laz"))
+  metapath <- file.path(output_folder, paste0(fname, ".json"))
+  if (normalizePath(filepath, mustWork = TRUE) == normalizePath(target, mustWork = FALSE)) {
+    stop("Refusing to overwrite the input file: ", filepath)
+  }
+  if (!opts$overwrite && (file.exists(target) || file.exists(metapath))) {
+    stop("Output exists (use --overwrite to replace): ", target)
+  }
+  if (!opts$overwrite && file.exists(file.path(output_folder, paste0(fname, ".log.jsonl")))) {
+    stop("Log already exists; use --overwrite to replace.")
+  }
+
+  # Original single-file validation/standardization, including CRS/extra-bytes.
+  run_upstream("run_single.R", target_env = environment())
+  if (!file.exists(target)) stop("The upstream standardizer did not produce: ", target)
+  if (opts$sor || opts$normalize != "none") {
+    las <- lidR::readLAS(target)
+    result <- process_las(las, sor = opts$sor, sor_k = opts$sor_k,
+                          sor_sd_multiplier = opts$sor_sd_multiplier,
+                          normalize = opts$normalize, max_sor_removed = opts$max_sor_removed)
+    temp <- tempfile(pattern = ".tmp_processed_", tmpdir = output_folder, fileext = ".laz")
+    on.exit(unlink(temp), add = TRUE)
+    lidR::writeLAS(result$las, temp)
+    # Force readback to detect invalid or incompletely written output.
+    verify <- lidR::readLAS(temp)
+    if (is.null(verify) || nrow(verify@data) != nrow(result$las@data)) {
+      stop("Processed LAZ verification failed, original standardized LAZ left intact.")
+    }
+    rm(verify)
+    if (file.exists(target)) unlink(target)
+    if (!file.rename(temp, target)) stop("Could not commit processed LAZ: ", target)
+    las <- result$las
+    report <- result$report
+    if (opts$sor) refresh_wgs84_hull(las, file.path(output_folder, paste0(fname, "_convex_hull_wgs84.GeoJSON")))
+  } else {
+    las <- lidR::readLAS(target)
+    report <- list(points_before = as.integer(nrow(las@data)),
+                   points_after = as.integer(nrow(las@data)),
+                   sor = list(enabled = FALSE, points_removed = 0L),
+                   normalization = list(method = "none", applied = FALSE))
+  }
+  metadata <- if (file.exists(metapath)) jsonlite::fromJSON(metapath, simplifyVector = FALSE) else list()
+  metadata$after_processing <- las_info(las)
+  metadata$processing <- report
+  metadata$processing$upstream_project <- "https://github.com/3dTrees-earth/3dtrees-pc-standard"
+  metadata$processing$runner <- "run_local.R"
+  write_json_atomic(metadata, metapath)
+  list(file = basename(filepath), output = target, points_before_processing = report$points_before,
+       points_after_processing = report$points_after, sor_removed = report$sor$points_removed,
+       normalization = opts$normalize, success = TRUE)
+}
+
+if (opts$method == "single_file") {
+  result <- process_one(input_path)
+  cat("Completed: ", result$output, "\n", sep = "")
+} else {
+  files <- list.files(input_path, pattern = "\\.la[sz]$", ignore.case = TRUE, full.names = TRUE)
+  if (!length(files)) stop("No .las/.laz files found in collection directory.")
+  bases <- tolower(sub("\\.la[sz]$", "", basename(files), ignore.case = TRUE))
+  if (anyDuplicated(bases)) stop("Duplicate LAS/LAZ basenames would collide in output. Rename input files.")
+  # Run the ORIGINAL collection check on INPUT files, prior to standardization.
+  f <- input_path
+  run_upstream("run_collection.R", target_env = environment())
+  cat("Upstream collection check written: ", file.path(output_folder, "collection_summary.json"), "\n", sep = "")
+  if (opts$collection_action == "standardize") {
+    results <- vector("list", length(files))
+    failures <- 0L
+    for (i in seq_along(files)) {
+      cat(sprintf("[%d/%d] %s\n", i, length(files), basename(files[[i]])))
+      results[[i]] <- tryCatch(process_one(files[[i]]), error = function(e) {
+        failures <<- failures + 1L
+        message("ERROR: ", conditionMessage(e))
+        list(file = basename(files[[i]]), success = FALSE, error = conditionMessage(e))
+      })
+      if (failures > 0L && !opts$continue_on_error) break
+    }
+    write_json_atomic(list(
+      source_directory = input_path,
+      upstream_collection_summary = "collection_summary.json",
+      upstream_summary_is_pre_processing = TRUE,
+      requested_files = length(files),
+      processed_files = sum(vapply(results, function(z) is.list(z) && isTRUE(z$success), logical(1))),
+      failed_files = failures,
+      files = Filter(Negate(is.null), results)
+    ), file.path(output_folder, "collection_processing_summary.json"))
+    if (failures > 0L) stop(sprintf("%d file(s) failed. See collection_processing_summary.json", failures))
+  }
+}

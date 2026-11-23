@@ -1,0 +1,174 @@
+# Dependency-free CLI argument parsing for the non-Docker 3DTrees runner.
+# It intentionally does not depend on R's argparse (or its Python bridge).
+
+local_help <- function() {
+  cat(paste(c(
+    "3DTrees local LAS/LAZ validation, standardization and optional processing",
+    "",
+    "Usage:",
+    "  Rscript run_local.R --dataset-path PATH --output-dir DIR [options]",
+    "  Rscript run_local.R --help",
+    "",
+    "Required:",
+    "  --dataset-path PATH             Input LAS/LAZ file or folder",
+    "  --output-dir DIR                Output folder (created if needed)",
+    "",
+    "Processing modes:",
+    "  --method single_file|collection Default: single_file",
+    "  --collection-action check|standardize",
+    "                                Default: check (upstream read-only check)",
+    "",
+    "Upstream standardizer options:",
+    "  --min-density INTEGER          Default: 10 points/m2",
+    "  --removeable-attributes [NAMES ...]",
+    "                                Names of removable LAS attributes",
+    "  --approx-lon NUMBER            Optional WGS84 longitude for collection",
+    "  --approx-lat NUMBER            Optional WGS84 latitude for collection",
+    "",
+    "Optional processing (only for single_file or collection standardize):",
+    "  --sor                          Enable Statistical Outlier Removal (3D)",
+    "  --sor-k INTEGER                Number of nearest neighbours; default: 20",
+    "  --sor-sd-multiplier NUMBER     SOR cutoff multiplier; default: 2",
+    "  --max-sor-removed NUMBER       Maximum allowed removal fraction; default: 0.5",
+    "  --normalize none|ground|z-min  Default: none",
+    "                                ground requires class-2 points; z-min is a Z shift",
+    "  --export-ply                   Write an additional binary XYZ float32 .ply",
+    "                                PLY Z uses LAS normalized Z, or Z-min if --normalize none",
+    "  --ply-xy-origin auto|file|collection",
+    "                                Default: auto (file in single, shared in collection)",
+    "",
+    "Behavior:",
+    "  --overwrite                    Replace existing outputs (not input files)",
+    "  --continue-on-error            In collection standardize, process remaining files",
+    "  --workers INTEGER              Parallel collection standardization processes (default: 1)",
+    "  -h, --help                     Print this help and exit",
+    "",
+    "Options accept --name value or --name=value; --name_with_underscores works too.",
+    "",
+    "Examples:",
+    "  Rscript run_local.R --method single_file --dataset-path tree.laz --output-dir out --sor",
+    "  Rscript run_local.R --method collection --collection-action standardize \\",
+    "    --dataset-path tiles --output-dir out --sor --normalize ground \\",
+    "    --workers 4 --export-ply",
+    "  Rscript run_local.R --method collection --dataset-path tiles --output-dir out",
+    ""
+  ), collapse = "\n"))
+  invisible(NULL)
+}
+
+parse_local_args <- function(argv = commandArgs(trailingOnly = TRUE)) {
+  # Handle help before loading lidR/sf and even before checking the repository
+  # folder. This also avoids an argparse/Python output-parsing bug on --help.
+  if (any(argv %in% c("--help", "-h"))) {
+    local_help()
+    quit(save = "no", status = 0L, runLast = FALSE)
+  }
+
+  defaults <- list(
+    dataset_path = NULL,
+    output_dir = NULL,
+    method = "single_file",
+    collection_action = "check",
+    min_density = 10L,
+    removeable_attributes = character(0),
+    approx_lon = NA_real_,
+    approx_lat = NA_real_,
+    sor = FALSE,
+    sor_k = 20L,
+    sor_sd_multiplier = 2,
+    max_sor_removed = 0.5,
+    normalize = "none",
+    overwrite = FALSE,
+    continue_on_error = FALSE,
+    workers = 1L,
+    export_ply = FALSE,
+    ply_xy_origin = "auto",
+    ply_origin_x = NA_real_,   # internal: used by subprocess worker
+    ply_origin_y = NA_real_    # internal: used by subprocess worker
+  )
+  types <- c(
+    "dataset-path" = "string", "output-dir" = "string", "method" = "string",
+    "collection-action" = "string", "min-density" = "integer",
+    "removeable-attributes" = "words", "approx-lon" = "double",
+    "approx-lat" = "double", "sor" = "flag", "sor-k" = "integer",
+    "sor-sd-multiplier" = "double", "max-sor-removed" = "double",
+    "normalize" = "string", "overwrite" = "flag",
+    "continue-on-error" = "flag", "workers" = "integer",
+    "export-ply" = "flag", "ply-xy-origin" = "string",
+    "ply-origin-x" = "double", "ply-origin-y" = "double"
+  )
+  opts <- defaults
+  idx <- 1L
+  while (idx <= length(argv)) {
+    token <- argv[[idx]]
+    if (!startsWith(token, "--")) {
+      stop("Unexpected argument: ", token, ". Use --help to see valid options.")
+    }
+    equals <- regexpr("=", token, fixed = TRUE)[[1]]
+    has_equals <- equals > 0L
+    raw_name <- if (has_equals) substr(token, 3L, equals - 1L) else substring(token, 3L)
+    name <- gsub("_", "-", raw_name, fixed = TRUE)
+    if (!name %in% names(types)) {
+      stop("Unknown option --", raw_name, ". Use --help to see valid options.")
+    }
+    kind <- unname(types[[name]])
+    key <- gsub("-", "_", name, fixed = TRUE)
+    if (kind == "flag") {
+      if (has_equals) stop("--", name, " is a switch; do not pass a value.")
+      opts[[key]] <- TRUE
+    } else if (kind == "words") {
+      if (has_equals) {
+        value <- substring(token, equals + 1L)
+        if (nzchar(value)) opts[[key]] <- c(opts[[key]], value)
+      } else {
+        while (idx < length(argv) && !startsWith(argv[[idx + 1L]], "--")) {
+          idx <- idx + 1L
+          opts[[key]] <- c(opts[[key]], argv[[idx]])
+        }
+      }
+    } else {
+      if (has_equals) {
+        value <- substring(token, equals + 1L)
+      } else {
+        if (idx >= length(argv) || startsWith(argv[[idx + 1L]], "--")) {
+          stop("Missing value for --", name, ".")
+        }
+        idx <- idx + 1L
+        value <- argv[[idx]]
+      }
+      if (!nzchar(value)) stop("Empty value for --", name, ".")
+      if (kind == "integer") {
+        if (!grepl("^[+-]?[0-9]+$", value)) stop("--", name, " must be an integer.")
+        parsed <- suppressWarnings(as.integer(value))
+        if (is.na(parsed)) stop("--", name, " is outside the integer range.")
+      } else if (kind == "double") {
+        parsed <- suppressWarnings(as.numeric(value))
+        if (is.na(parsed) || !is.finite(parsed)) stop("--", name, " must be a finite number.")
+      } else {
+        parsed <- value
+      }
+      opts[[key]] <- parsed
+    }
+    idx <- idx + 1L
+  }
+  if (is.null(opts$dataset_path) || is.null(opts$output_dir)) {
+    stop("Both --dataset-path and --output-dir are required. Run --help for usage.")
+  }
+  if (!opts$method %in% c("single_file", "collection")) {
+    stop("--method must be 'single_file' or 'collection'.")
+  }
+  if (!opts$collection_action %in% c("check", "standardize")) {
+    stop("--collection-action must be 'check' or 'standardize'.")
+  }
+  if (!opts$normalize %in% c("none", "ground", "z-min")) {
+    stop("--normalize must be 'none', 'ground' or 'z-min'.")
+  }
+  if (!opts$ply_xy_origin %in% c("auto", "file", "collection")) {
+    stop("--ply-xy-origin must be auto, file or collection.")
+  }
+  if (opts$workers < 1L) stop("--workers must be a positive integer.")
+  if (xor(is.na(opts$ply_origin_x), is.na(opts$ply_origin_y))) {
+    stop("Internal PLY origin coordinates must be supplied together.")
+  }
+  opts
+}

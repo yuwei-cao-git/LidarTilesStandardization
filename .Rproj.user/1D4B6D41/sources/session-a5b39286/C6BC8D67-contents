@@ -1,0 +1,10 @@
+This ZIP contains ONLY the new extension files, not a copy of the upstream project.
+
+1. Clone https://github.com/3dTrees-earth/3dtrees-pc-standard
+2. Extract this ZIP into that cloned repository, preserving relative paths.
+3. (Optional) Back up the original README.md before replacing it.
+4. Run Rscript install_packages.R, then Rscript run_local.R --help.
+5. Read README.md for the full procedure, limitations and references.
+
+The original src/ and geodata/ directories must remain in place.
+R/lidR are NOT installed in this authoring runtime, so end-to-end validation is pending.

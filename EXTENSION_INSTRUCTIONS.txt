@@ -1,0 +1,24 @@
+This ZIP contains ONLY the new extension files, not a copy of the upstream project.
+
+1. Clone https://github.com/3dTrees-earth/3dtrees-pc-standard
+2. Extract this ZIP into that cloned repository, preserving relative paths.
+3. (Optional) Back up the original README.md before replacing it.
+4. Run Rscript install_packages.R, then Rscript run_local.R --help.
+5. Read README.md for the full procedure, limitations and references.
+
+The original src/ and geodata/ directories must remain in place.
+R/lidR are NOT installed in this authoring runtime, so end-to-end validation is pending.
+
+PATCH NOTE (2026-11-23): The CLI parser is now pure base R. Replace both run_local.R and local/cli.R when updating from the earlier extension. Check with Rscript run_local.R --help and Rscript tests/test_cli.R.
+
+UPDATE (parallel + PLY):
+- Adds local/parallel.R, local/ply.R, tests/test_ply.R,
+  tests/test_parallel.R, and optional scripts/verify_ply_numpy.py.
+- Collection standardization supports --workers N. The initial collection
+  validation remains serial. Each worker is a separate Rscript process.
+- --export-ply writes binary little-endian PLY containing only xyz float32.
+  Collection exports use one common XY origin by default.
+- Example: Rscript run_local.R --method collection --collection-action standardize
+  --dataset-path tiles --output-dir out --workers 4 --export-ply --normalize ground
+- Execute tests/test_cli.R, tests/test_processing.R, tests/test_ply.R,
+  and tests/test_parallel.R on an R-equipped system before production use.
