@@ -354,48 +354,48 @@ display: none;
 
 <div id="dtrees-laslaz-standardization-local-r-extension" class="section level1">
 <h1>3DTrees LAS/LAZ Standardization — Local R Extension</h1>
-<p><strong>Statistical Outlier Removal (SOR), height normalization,
-single-file processing, and collection processing — without
-Docker.</strong></p>
+<p><strong>Non-Docker LAS/LAZ validation and standardization,
+quantile-based Statistical Outlier Removal (SOR), Cloth Simulation
+Filter (CSF) ground classification, KNN–inverse-distance-weighted
+(KNN-IDW) height normalization, parallel collection processing, and
+XYZ-only binary <code>float32</code> PLY export.</strong></p>
 <blockquote>
-<p><strong>Relationship to the original project.</strong> This is a
-<strong>non-Docker extension</strong> for <a href="https://github.com/3dTrees-earth/3dtrees-pc-standard">3dTrees-earth/3dtrees-pc-standard</a>,
-not a standalone reimplementation and not an official upstream release.
-It runs the original project’s R validation/standardization scripts and
-then optionally applies SOR and normalization. To use it, place these
-extension files <strong>inside a checkout of that repository</strong>.
-The original code is not bundled here. Check the upstream repository’s
-license and obtain permission where required before redistributing a
-combined derivative.</p>
+<p><strong>Upstream attribution:</strong> This extension builds on <a href="https://github.com/3dTrees-earth/3dtrees-pc-standard">3dTrees-earth/3dtrees-pc-standard</a>,
+using its original <code>src/run_single.R</code>,
+<code>src/run_collection.R</code>, and
+<code>src/helper_functions.R</code> scripts. The original repository is
+<strong>not bundled</strong> in this ZIP. This extension is not
+presented as an official upstream release. Check the upstream project’s
+licensing terms before redistributing combined code.</p>
 </blockquote>
-<div id="contents" class="section level2">
-<h2>Contents</h2>
-<ul>
-<li><a href="#whats-new">What’s new</a></li>
-<li><a href="#how-this-relates-to-the-upstream-tool">How this relates to
-the upstream tool</a></li>
-<li><a href="#requirements-and-installation">Requirements and
-installation</a></li>
-<li><a href="#quick-start">Quick start</a></li>
-<li><a href="#single-file-mode">Single-file mode</a></li>
-<li><a href="#collection-mode">Collection mode</a></li>
-<li><a href="#parameters">Parameters</a></li>
-<li><a href="#sor-algorithm-and-interpretation">SOR: algorithm and
-interpretation</a></li>
-<li><a href="#normalization-algorithm-and-interpretation">Normalization:
-algorithm and interpretation</a></li>
-<li><a href="#outputs-and-provenance">Outputs and provenance</a></li>
-<li><a href="#important-cautions-and-limitations">Important cautions and
-limitations</a></li>
-<li><a href="#testing-and-validation">Testing and validation</a></li>
-<li><a href="#why-r-rather-than-python">Why R rather than
-Python</a></li>
-<li><a href="#acknowledgments-and-references">Acknowledgments and
-references</a></li>
-</ul>
-</div>
-<div id="whats-new" class="section level2">
-<h2>What’s new</h2>
+<div id="processing-overview" class="section level2">
+<h2>1. Processing overview</h2>
+<p>When explicitly enabled, the preprocessing pipeline is:</p>
+<ol style="list-style-type: decimal">
+<li><strong>SOR classification</strong>:
+<code>lidR::classify_noise(las, lidR::sor(k = 20, m = 0.9995, quantile = TRUE))</code>
+assigns class <strong>18</strong> to detected noise.</li>
+<li><strong>Noise removal</strong>: remove class-18 points, recording
+the number and fraction removed. Pre-existing class-18 points are also
+removed if SOR is enabled.</li>
+<li><strong>CSF ground classification</strong>:
+<code>lidR::classify_ground(las, lidR::csf())</code> with
+<code>lidR</code>’s default CSF parameters; new ground points receive
+class <strong>2</strong>.</li>
+<li><strong>KNN-IDW terrain normalization</strong>:
+<code>lidR::normalize_height(las, lidR::knnidw(k = 10L, p = 2), use_class = 2L)</code>
+replaces elevation with height relative to the interpolated ground.</li>
+<li><strong>Optional PLY export</strong>: emit binary little-endian,
+XYZ-only <code>float32</code> values. X/Y are
+<strong>centre-shifted</strong>; Z is <strong>never shifted, clipped, or
+filtered by the PLY writer</strong>.</li>
+</ol>
+<p>The pipeline runs after the original 3DTrees single-file
+validation/standardization phase. It is the same in single-file mode and
+<strong>collection standardization</strong> mode, including within
+parallel workers.</p>
+<div id="key-changes-from-the-earlier-extension" class="section level3">
+<h3>Key changes from the earlier extension</h3>
 <table>
 <colgroup>
 <col width="33%" />
@@ -405,295 +405,163 @@ references</a></li>
 <thead>
 <tr class="header">
 <th>Feature</th>
-<th>This extension</th>
-<th>Default</th>
+<th>Old extension</th>
+<th>This version</th>
 </tr>
 </thead>
 <tbody>
 <tr class="odd">
-<td>Existing single-file LAS/LAZ standardization</td>
-<td>Calls original <code>src/run_single.R</code></td>
-<td>Enabled in <code>single_file</code> mode</td>
+<td>SOR</td>
+<td>Custom nearest-neighbor + standard-deviation cutoff
+(<code>--sor-sd-multiplier 2</code>)</td>
+<td><code>lidR::sor(k=20, m=0.9995, quantile=TRUE)</code>
+(<code>--sor-m</code>)</td>
 </tr>
 <tr class="even">
-<td>Existing collection checks</td>
-<td>Calls original <code>src/run_collection.R</code></td>
-<td>Enabled in <code>collection</code> mode</td>
+<td>Noise classification</td>
+<td>Removed points directly using a custom mask</td>
+<td>Mark class 18 in <code>lidR</code>, then remove class 18</td>
 </tr>
 <tr class="odd">
-<td>Statistical Outlier Removal</td>
-<td>3D k-nearest-neighbor distance filter</td>
-<td>Off</td>
+<td>Ground classification</td>
+<td>Relied on existing class-2 points</td>
+<td>Always run CSF before <code>--normalize ground</code></td>
 </tr>
 <tr class="even">
-<td>Ground-height normalization</td>
-<td><code>lidR::normalize_height(..., tin())</code> using LAS class 2
-ground points</td>
-<td>Off</td>
+<td>Ground interpolation</td>
+<td><code>lidR::tin()</code></td>
+<td><code>lidR::knnidw(k=10, p=2)</code></td>
 </tr>
 <tr class="odd">
-<td>Minimum-Z shifting</td>
-<td>Subtract the file’s minimum Z</td>
-<td>Off</td>
+<td>Z minimum shifting</td>
+<td>Supported <code>--normalize z-min</code>, and PLY Z-min shift when
+unnormalized</td>
+<td><strong>Removed</strong>; PLY always preserves current Z</td>
 </tr>
 <tr class="even">
-<td>Process all files in a collection</td>
-<td>Standardize, optionally denoise/normalize, each LAS/LAZ
-independently</td>
-<td>Off (<code>check</code> only)</td>
-</tr>
-<tr class="odd">
-<td>Docker-free command-line runner</td>
-<td><code>Rscript run_local.R</code></td>
-<td>Available</td>
-</tr>
-<tr class="even">
-<td>Provenance</td>
-<td>Appends post-processing information to per-file JSON and writes
-batch manifest</td>
-<td>Enabled</td>
-</tr>
-<tr class="odd">
-<td>Outlier-removal safety limit</td>
-<td>Aborts when estimated removal exceeds configurable fraction</td>
-<td>50%</td>
-</tr>
-<tr class="even">
-<td>Existing-output protection</td>
-<td>Does not overwrite results unless explicitly requested</td>
-<td>On</td>
+<td>XY translation</td>
+<td>File/collection minimum XY</td>
+<td>File/collection bounding-box <strong>centre</strong> XY</td>
 </tr>
 </tbody>
 </table>
-<p><strong>Processing order for each file:</strong></p>
-<pre><code>Input .las/.laz
-    |
-    v
-Original 3DTrees single-file standardization (validation, metadata, CRS checks,
-Extra Bytes checks, point format handling, LAZ output)
-    |
-    v
-Optional 3D Statistical Outlier Removal (SOR)
-    |
-    v
-Optional height normalization (ground-TIN or minimum-Z shift)
-    |
-    v
-Final .laz + updated .json + original JSONL log (+ WGS84 hull when available)</code></pre>
-<p>The original collection check runs <strong>before</strong> modifying
-individual files. Its collection-wide statistics therefore describe the
-input collection, not the post-SOR output. A separate
-<code>collection_processing_summary.json</code> records processed counts
-and individual results.</p>
-</div>
-<div id="how-this-relates-to-the-upstream-tool" class="section level2">
-<h2>How this relates to the upstream tool</h2>
-<p>The original <a href="https://github.com/3dTrees-earth/3dtrees-pc-standard">3DTrees
-LAS/LAZ Validation and Standardization Tool</a> uses R
-(<code>lidR</code>, <code>sf</code>, <code>jsonlite</code>) and, in
-single-file mode, offers checks for the LAS header, point density, CRS
-plausibility, attribute data types, and Extra Bytes, and produces a
-standardized LAZ, metadata JSON, JSONL log, and (where appropriate) a
-WGS84 convex-hull GeoJSON. The original collection mode evaluates
-consistency across tiles, including CRS, attribute names/types, and
-geometry, and writes <code>collection_summary.json</code>. It
-<strong>does not modify</strong> collection files [1].</p>
-<p>This extension does <strong>not</strong> reproduce or replace those
-algorithms. It runs the existing scripts and adds optional processing
-afterward. The original R code has Docker-specific references to
-<code>/src/geodata/</code>; <code>run_local.R</code> substitutes the
-corresponding local <code>geodata/</code> path <strong>in
-memory</strong> while executing the existing script. No changes are
-written to the upstream source files.</p>
-<div id="project-layout" class="section level3">
-<h3>Project layout</h3>
-<p>After downloading the original repository and adding the files from
-this extension:</p>
-<pre class="text"><code>3dtrees-pc-standard/
-├── README.md                   # This new README, if you choose to replace upstream README
-├── run_local.R                 # New local entry point
-├── install_packages.R         # New CRAN package installation helper
-├── local/
-│   └── processing.R           # New SOR and normalization routines
-├── tests/
-│   └── test_processing.R      # New unit tests
-├── src/                        # Original project; do not remove
-│   ├── run.R
-│   ├── run_single.R
-│   ├── run_collection.R
-│   ├── parameters.R
-│   └── helper_functions.R
-├── geodata/                    # Original shapefiles; required by original CRS checks
-└── Dockerfile                  # Original file; not used by local runner</code></pre>
-<p><strong>Do not upload only the extension directory as a complete
-replacement for the original repository.</strong>
-<code>run_local.R</code> expects the upstream <code>src/</code> and
-<code>geodata/</code> directories to exist alongside it.</p>
+<p><strong>Important:</strong> The preprocessing steps are opt-in to
+avoid changing the behavior of older commands. Use <strong>both
+<code>--sor</code> and <code>--normalize ground</code></strong> for the
+full four-stage pipeline (ground classification runs automatically).
+<code>--ground-classify</code> separately runs CSF without normalizing
+Z.</p>
 </div>
 </div>
 <div id="requirements-and-installation" class="section level2">
-<h2>Requirements and installation</h2>
+<h2>2. Requirements and installation</h2>
 <ul>
-<li>R <strong>4.5</strong> recommended (the original Docker image uses R
-4.5); a compatible supported R version may also work.</li>
-<li>Windows, macOS, or Linux with R and the required package system
-libraries.</li>
-<li>R libraries: <code>lidR</code>, <code>sf</code>,
-<code>jsonlite</code>, <code>logger</code>, <code>argparse</code>,
-<code>data.table</code>, <code>dbscan</code>, and <code>Rcpp</code>
-(plus dependencies installed by CRAN).</li>
-<li><strong>No Docker, Python, GPU, or external point-cloud
-executable</strong> is required by this extension.</li>
-<li>Enough system RAM for a complete LAS/LAZ file and the SOR
-k-nearest-neighbor search.</li>
+<li>R with access to CRAN, preferably a current release compatible with
+your packages.</li>
+<li>System dependencies needed for <code>lidR</code> and <code>sf</code>
+(e.g. on Linux: GDAL, GEOS, PROJ, development tools).</li>
+<li>R packages: <code>lidR</code>, <code>sf</code>,
+<code>jsonlite</code>, <code>logger</code>, <code>data.table</code>,
+<code>Rcpp</code>, and <strong><code>RCSF</code></strong> (required for
+CSF).</li>
+<li>The <em>upstream repository checkout</em>, including
+<code>src/</code> and <code>geodata/</code>.</li>
+<li>Python is <strong>not required</strong> for processing. NumPy is
+optional only for a PLY validation utility.</li>
 </ul>
-<div id="obtain-the-original-project" class="section level3">
-<h3>1. Obtain the original project</h3>
-<pre class="bash"><code>git clone https://github.com/3dTrees-earth/3dtrees-pc-standard.git
-cd 3dtrees-pc-standard</code></pre>
-<p>Then copy <code>run_local.R</code>, <code>install_packages.R</code>,
-<code>local/processing.R</code>, and
-<code>tests/test_processing.R</code> from this extension into the
-matching paths. You can also use this README as your project’s root
-<code>README.md</code> once the files are installed. All commands below
-should run from the <strong>repository root</strong>.</p>
-</div>
-<div id="install-r-dependencies" class="section level3">
-<h3>2. Install R dependencies</h3>
-<pre class="bash"><code>Rscript install_packages.R</code></pre>
-<p>Or, in an R console:</p>
-<pre class="r"><code>install.packages(c(
-  &quot;lidR&quot;, &quot;sf&quot;, &quot;jsonlite&quot;, &quot;logger&quot;,
-  &quot;argparse&quot;, &quot;data.table&quot;, &quot;dbscan&quot;, &quot;Rcpp&quot;
-))</code></pre>
-<p><strong>OS-specific guidance:</strong> On Windows, use current CRAN
-binaries and install Rtools if a package must compile from source. On
-macOS, install any required command-line developer tools; on Linux,
-<code>sf</code> may require GDAL, GEOS, and PROJ development libraries.
-Follow the official <a href="https://r-spatial.github.io/sf/#installing">sf installation
-notes</a> if installation fails.</p>
-<p><strong>Upstream rlas patch:</strong> The original Dockerfile
-installs a <strong>patched build of <code>rlas</code></strong> to
-address reading Extra Bytes. A standard local installation from CRAN
-will not automatically apply that upstream patch. If your input LAS/LAZ
-contains unusual or vector-valued Extra Bytes, compare local output with
-the original Docker output on representative data before using it in
-production. See the original <a href="https://github.com/3dTrees-earth/3dtrees-pc-standard/blob/main/Dockerfile"><code>Dockerfile</code></a>
-and <a href="https://github.com/3dTrees-earth/3dtrees-pc-standard/tree/main/patches"><code>patches/</code>
-directory</a>. This extension deliberately does not silently change your
-installed R packages.</p>
-</div>
-<div id="view-the-help" class="section level3">
-<h3>3. View the help</h3>
-<pre class="bash"><code>Rscript run_local.R --help</code></pre>
-<p>To invoke from another working directory, pass an absolute or
-relative path to <code>run_local.R</code>. Input and output paths may
-also be absolute.</p>
-</div>
+<pre class="bash"><code># 1. Clone the original project
+ git clone https://github.com/3dTrees-earth/3dtrees-pc-standard.git
+ cd 3dtrees-pc-standard
+
+# 2. Unzip this extension into the repository root, retaining its folder structure.
+#    Back up the original README.md before replacing it if you want to keep it.
+
+# 3. Install required R packages (including RCSF)
+Rscript install_packages.R
+
+# 4. Confirm the CLI works without Docker or Python argparse
+Rscript run_local.R --help</code></pre>
+<p>The runner resolves the repository’s <code>geodata</code> path
+locally. The upstream original source files are not edited, and the
+original Docker workflow remains separate. The upstream Docker build
+uses a <strong>patched <code>rlas</code></strong> dependency for certain
+Extra Bytes handling; an ordinary local CRAN installation may not have
+that patch. If an unusual LAS/LAZ fails during the <em>upstream</em>
+validation phase, consult the upstream <code>Dockerfile</code> and
+<code>patches/</code> directory before attributing the failure to
+SOR/CSF/normalization.</p>
 </div>
 <div id="quick-start" class="section level2">
-<h2>Quick start</h2>
-<p><strong>Standardize a single file without extra
-filtering:</strong></p>
+<h2>3. Quick start</h2>
+<div id="single-laslaz-file-full-pipeline-ply" class="section level3">
+<h3>Single LAS/LAZ file: full pipeline + PLY</h3>
 <pre class="bash"><code>Rscript run_local.R \
   --method single_file \
-  --dataset-path data/plot01.laz \
-  --output-dir results/single</code></pre>
-<p><strong>Standardize + SOR + ground-height normalization:</strong></p>
-<pre class="bash"><code>Rscript run_local.R \
-  --method single_file \
-  --dataset-path data/plot01.laz \
-  --output-dir results/plot01 \
-  --sor --sor-k 20 --sor-sd-multiplier 2 \
-  --normalize ground</code></pre>
-<p><strong>Check a collection without changing any file (original
-behavior):</strong></p>
-<pre class="bash"><code>Rscript run_local.R \
-  --method collection \
-  --dataset-path data/tiles \
-  --output-dir results/checks</code></pre>
-<p><strong>Check a collection and process every LAS/LAZ
-file:</strong></p>
-<pre class="bash"><code>Rscript run_local.R \
-  --method collection \
-  --collection-action standardize \
-  --dataset-path data/tiles \
-  --output-dir results/batch \
-  --sor --sor-k 20 --sor-sd-multiplier 2 \
-  --normalize ground</code></pre>
-<p>On Windows PowerShell, place these commands on one line or use
-PowerShell’s backtick continuation character instead of
-<code>\</code>.</p>
+  --dataset-path data/tree.laz \
+  --output-dir results_single \
+  --sor \
+  --sor-k 20 \
+  --sor-m 0.9995 \
+  --normalize ground \
+  --export-ply</code></pre>
+<p>Equivalent key calls inside <code>local/processing.R</code>:</p>
+<pre class="r"><code>las &lt;- lidR::classify_noise(
+  las, lidR::sor(k = 20L, m = 0.9995, quantile = TRUE)
+)
+las@data &lt;- las@data[las@data$Classification != 18L, ]
+las &lt;- lidR::las_update(las)
+las &lt;- lidR::classify_ground(las, lidR::csf())
+las &lt;- lidR::normalize_height(
+  las, lidR::knnidw(k = 10L, p = 2), use_class = 2L
+)</code></pre>
+<p>The actual function additionally validates inputs, enforces a removal
+safety limit, and produces metadata.</p>
 </div>
-<div id="single-file-mode" class="section level2">
-<h2>Single-file mode</h2>
-<p>Use <code>--method single_file</code> and provide one
-<code>.las</code> or <code>.laz</code>. The original standardizer runs
-first. Optional additional operations are then performed on the
-standardized LAZ. For example, to remove likely isolated points but
-retain original heights:</p>
-<pre class="bash"><code>Rscript run_local.R \
-  --method single_file \
-  --dataset-path data/siteA.las \
-  --output-dir results/siteA \
-  --sor --sor-k 25 --sor-sd-multiplier 1.5 \
-  --normalize none</code></pre>
-<p>To re-run into an existing output directory, add
-<code>--overwrite</code>. This is explicit because filtering and
-normalization can irreversibly change point coordinates or remove points
-from the <strong>output</strong> file. Always retain the raw input
-separately.</p>
-</div>
-<div id="collection-mode" class="section level2">
-<h2>Collection mode</h2>
-<p>The collection input is a <strong>flat directory</strong> containing
-<code>.las</code> and/or <code>.laz</code> files. Subdirectories are not
-traversed.</p>
-<div id="a.-check-only-default" class="section level3">
-<h3>A. Check-only (default)</h3>
-<p><code>--method collection</code> without
-<code>--collection-action standardize</code> calls the original
-collection validator. It produces <code>collection_summary.json</code>
-and does <strong>not</strong> modify point clouds. Additional
-SOR/normalization flags are rejected in check-only mode to prevent a
-misleading no-op.</p>
-</div>
-<div id="b.-check-standardize-and-post-process" class="section level3">
-<h3>B. Check, standardize, and post-process</h3>
-<p><code>--method collection --collection-action standardize</code> runs
-the original collection validation, then processes every file through
-the <strong>original single-file standardizer</strong>, SOR if enabled,
-and normalization if enabled. Each file is processed independently; the
-tool does not merge LAS/LAZ files, fit a shared terrain model, or
-harmonize attributes across all tiles. Files are written to
-<code>OUTPUT/standardized/</code>.</p>
-<p>Example with batch processing but no terrain normalization:</p>
+<div id="process-an-entire-collection-with-4-parallel-workers" class="section level3">
+<h3>Process an entire collection with 4 parallel workers</h3>
 <pre class="bash"><code>Rscript run_local.R \
   --method collection \
   --collection-action standardize \
-  --dataset-path data/collection \
-  --output-dir results/collection \
-  --sor --sor-k 30 --sor-sd-multiplier 2.5 \
-  --normalize none \
-  --continue-on-error</code></pre>
-<p>The batch report records successful and failed files. The program
-exits with an error if any file fails, even with
-<code>--continue-on-error</code> (which means <em>continue
-processing</em>, not <em>ignore failure</em>). Filenames that differ
-only by case, or have identical stems such as <code>plot01.las</code>
-and <code>plot01.laz</code>, are rejected to prevent output
-collisions.</p>
-<p><strong>For adjacent tiles:</strong> The SOR distance distribution is
-computed separately for each file, so edge effects can differ across
-tile boundaries. Similarly, a ground TIN built independently for each
-file may produce small boundary discontinuities. Use overlapping
-buffered tiles or a common external terrain model when tile-border
-consistency is scientifically important. This extension does not
-implement cross-tile neighborhoods or a shared DTM.</p>
+  --dataset-path data/tiles \
+  --output-dir results_batch \
+  --workers 4 \
+  --sor \
+  --sor-k 20 \
+  --sor-m 0.9995 \
+  --normalize ground \
+  --export-ply</code></pre>
+<p>This first performs the upstream, <strong>serial and read-only
+collection consistency check</strong>; then each file is independently
+standardized, classified, filtered, normalized, and exported. The
+standardization/export phase can run in parallel with separate Rscript
+subprocesses. Workers do <strong>not</strong> share terrain points
+across tile boundaries; see <a href="#id_9-limitations-and-quality-control">Limitations</a>.</p>
+</div>
+<div id="collection-checks-only-no-changes-to-the-point-clouds" class="section level3">
+<h3>Collection checks only (no changes to the point clouds)</h3>
+<pre class="bash"><code>Rscript run_local.R \
+  --method collection \
+  --dataset-path data/tiles \
+  --output-dir results_checks</code></pre>
+<p>This retains the upstream’s <code>--collection-action check</code>
+default and writes <code>collection_summary.json</code> without
+preprocessing. To process the tiles, explicitly add
+<code>--collection-action standardize</code>.</p>
+</div>
+<div id="csf-ground-classification-without-height-normalization" class="section level3">
+<h3>CSF ground classification without height normalization</h3>
+<pre class="bash"><code>Rscript run_local.R \
+  --method single_file \
+  --dataset-path data/tree.laz \
+  --output-dir results_classification \
+  --sor --ground-classify</code></pre>
+<p>This writes a LAZ with class-2 ground points but preserves source
+elevation Z (unless the upstream standardization has separately adjusted
+coordinate offsets).</p>
 </div>
 </div>
 <div id="parameters" class="section level2">
-<h2>Parameters</h2>
+<h2>4. Parameters</h2>
 <table>
 <colgroup>
 <col width="33%" />
@@ -702,393 +570,323 @@ implement cross-tile neighborhoods or a shared DTM.</p>
 </colgroup>
 <thead>
 <tr class="header">
-<th>Flag</th>
-<th>Meaning</th>
+<th>Option</th>
 <th>Default</th>
+<th>Meaning</th>
 </tr>
 </thead>
 <tbody>
 <tr class="odd">
-<td><code>--dataset-path PATH</code></td>
-<td>One <code>.las</code>/<code>.laz</code> file or a folder</td>
-<td>Required</td>
-</tr>
-<tr class="even">
-<td><code>--output-dir PATH</code></td>
-<td>Output directory; created if missing</td>
-<td>Required</td>
-</tr>
-<tr class="odd">
 <td><code>--method single_file\|collection</code></td>
-<td>Execution mode</td>
 <td><code>single_file</code></td>
+<td>File or directory</td>
 </tr>
 <tr class="even">
 <td><code>--collection-action check\|standardize</code></td>
-<td>Validate collection only or process all files</td>
 <td><code>check</code></td>
+<td>Validate only, or process each tile</td>
+</tr>
+<tr class="odd">
+<td><code>--dataset-path PATH</code></td>
+<td>required</td>
+<td>LAS/LAZ file or directory</td>
+</tr>
+<tr class="even">
+<td><code>--output-dir DIR</code></td>
+<td>required</td>
+<td>Output directory (created as needed)</td>
 </tr>
 <tr class="odd">
 <td><code>--sor</code></td>
-<td>Enable Statistical Outlier Removal</td>
-<td>Disabled</td>
+<td>off</td>
+<td>Run <code>lidR</code> quantile SOR, mark noise class 18, remove
+it</td>
 </tr>
 <tr class="even">
-<td><code>--sor-k INT</code></td>
-<td>Number of nearest <strong>other</strong> points</td>
+<td><code>--sor-k INTEGER</code></td>
 <td><code>20</code></td>
+<td>Number of 3D nearest neighbours</td>
 </tr>
 <tr class="odd">
-<td><code>--sor-sd-multiplier FLOAT</code></td>
-<td>Number of SDs above the global mean neighbor distance</td>
-<td><code>2.0</code></td>
+<td><code>--sor-m NUMBER</code></td>
+<td><code>0.9995</code></td>
+<td>Quantile cutoff; strictly between 0 and 1</td>
 </tr>
 <tr class="even">
-<td><code>--max-sor-removed FLOAT</code></td>
-<td>Abort if SOR discards more than this fraction</td>
+<td><code>--max-sor-removed NUMBER</code></td>
 <td><code>0.5</code></td>
+<td>Abort if removed noise fraction exceeds 50%</td>
 </tr>
 <tr class="odd">
-<td><code>--normalize none\|ground\|z-min</code></td>
-<td>Height-processing mode</td>
+<td><code>--ground-classify</code></td>
+<td>off</td>
+<td>Run CSF with defaults even without normalization</td>
+</tr>
+<tr class="even">
+<td><code>--normalize none\|ground</code></td>
 <td><code>none</code></td>
-</tr>
-<tr class="even">
-<td><code>--min-density INT</code></td>
-<td>Upstream minimum density warning threshold, points/m²</td>
-<td><code>10</code></td>
+<td><code>ground</code> automatically runs CSF, then KNN-IDW</td>
 </tr>
 <tr class="odd">
-<td><code>--removeable-attributes NAME ...</code></td>
-<td>Pass columns to remove to original standardizer</td>
-<td>None</td>
+<td><code>--export-ply</code></td>
+<td>off</td>
+<td>Also save XYZ-only binary little-endian PLY</td>
 </tr>
 <tr class="even">
-<td><code>--approx-lon FLOAT</code></td>
-<td>Override collection centroid longitude</td>
-<td>Not set</td>
+<td><code>--ply-xy-origin auto\|file\|collection</code></td>
+<td><code>auto</code></td>
+<td>Use per-file centre or one shared collection centre</td>
 </tr>
 <tr class="odd">
-<td><code>--approx-lat FLOAT</code></td>
-<td>Override collection centroid latitude</td>
-<td>Not set</td>
+<td><code>--workers INTEGER</code></td>
+<td><code>1</code></td>
+<td>Concurrent collection standardization processes</td>
 </tr>
 <tr class="even">
-<td><code>--overwrite</code></td>
-<td>Permit replacement of existing output</td>
-<td>Disabled</td>
-</tr>
-<tr class="odd">
 <td><code>--continue-on-error</code></td>
-<td>Attempt remaining collection files after failure</td>
-<td>Disabled</td>
+<td>off</td>
+<td>Continue batch even if a tile fails</td>
+</tr>
+<tr class="odd">
+<td><code>--overwrite</code></td>
+<td>off</td>
+<td>Replace generated outputs; never input files</td>
 </tr>
 <tr class="even">
+<td><code>--min-density INTEGER</code></td>
+<td><code>10</code></td>
+<td>Upstream density plausibility threshold</td>
+</tr>
+<tr class="odd">
+<td><code>--removeable-attributes [NAMES ...]</code></td>
+<td>empty</td>
+<td>Upstream attribute removal</td>
+</tr>
+<tr class="even">
+<td><code>--approx-lon</code>, <code>--approx-lat</code></td>
+<td>absent</td>
+<td>Upstream collection approximate location</td>
+</tr>
+<tr class="odd">
 <td><code>--help</code></td>
-<td>Show CLI help</td>
 <td>—</td>
+<td>Display CLI help without loading LiDAR packages</td>
 </tr>
 </tbody>
 </table>
-<p>The CLI uses hyphenated flags. The <code>removeable</code> spelling
-intentionally follows the original upstream parameter spelling; the new
-CLI form is <code>--removeable-attributes</code>.</p>
+<p><code>--sor-sd-multiplier</code> and <code>--normalize z-min</code>
+are <strong>no longer accepted</strong>. Replace previous invocations
+with <code>--sor-m 0.9995 --normalize ground</code> and review the
+different statistical meaning.</p>
 </div>
-<div id="sor-algorithm-and-interpretation" class="section level2">
-<h2>SOR: algorithm and interpretation</h2>
-<p><strong>Statistical Outlier Removal (SOR)</strong> identifies points
-with unusually high average 3D distance to neighboring points. For every
-point <span class="math inline">\(p_i\)</span>, find its <span class="math inline">\(k\)</span> nearest <em>other</em> points in the
-input file and compute:</p>
-<p><span class="math display">\[d_i = \frac{1}{k}\sum_{j=1}^{k}\|p_i -
-q_{ij}\|_2.\]</span></p>
-<p>Calculate the global mean <span class="math inline">\(\mu_d\)</span>
-and sample standard deviation <span class="math inline">\(\sigma_d\)</span> of these <span class="math inline">\(d_i\)</span>. Remove a point if:</p>
-<p><span class="math display">\[d_i &gt; \mu_d +
-\alpha\sigma_d,\]</span></p>
-<p>where <span class="math inline">\(\alpha\)</span> is
-<code>--sor-sd-multiplier</code> and <code>k</code> is
-<code>--sor-k</code>. This follows the standard neighborhood-distance
-criterion described by the Point Cloud Library (PCL) [2]; the extension
-uses R’s <code>dbscan::kNN()</code> to find neighbors [3].</p>
-<p><strong>Parameter guidance (starting points, not universal
-rules):</strong></p>
+<div id="sor-why-m0.9995-and-quantiletrue-matter" class="section level2">
+<h2>5. SOR: why <code>m=0.9995</code> and <code>quantile=TRUE</code>
+matter</h2>
+<p><code>lidR::sor()</code> computes each point’s mean distance to its
+<code>k</code> nearest neighbours. When <code>quantile=TRUE</code>, the
+threshold is the <strong>quantile of these mean distances</strong> at
+probability <code>m</code>. With <code>m=0.9995</code>, points with
+unusually high distances beyond the 99.95th percentile are classified as
+noise (ASPRS class 18).</p>
+<p>This is <strong>not</strong> the original SOR form
+<code>mean + m × standard deviation</code>. It tends to identify a small
+tail of distance outliers; the exact count can be affected by tied
+distances and any pre-existing class-18 classifications. Both LAS/LAZ
+collection members and single-file input use this same method when
+<code>--sor</code> is present.</p>
+<p>Noise is removed <strong>after</strong> classification, not before.
+The JSON processing metadata records <code>k</code>, <code>m</code>,
+<code>quantile</code>, removed point count, and removal fraction. The
+removed class-18 points do not remain in the standardized LAZ; retain
+source data for auditing.</p>
+</div>
+<div id="csf-ground-classification-knn-idw-normalization" class="section level2">
+<h2>6. CSF ground classification + KNN-IDW normalization</h2>
+<p><code>--normalize ground</code> automatically performs:</p>
+<pre class="r"><code>las &lt;- lidR::classify_ground(las, lidR::csf())
+las &lt;- lidR::normalize_height(las, lidR::knnidw(k = 10L, p = 2), use_class = 2L)</code></pre>
 <ul>
-<li><code>--sor-k 20</code> and <code>--sor-sd-multiplier 2</code>:
-fairly conservative starting point for isolated noise.</li>
-<li>Lower <code>--sor-sd-multiplier</code> removes more points; higher
-values remove fewer.</li>
-<li>Higher <code>--sor-k</code> averages over a larger neighborhood and
-may remove legitimately sparse branches, crown edges, or understory
-returns.</li>
-<li>Use a visual before/after comparison and record the final parameters
-used in a study.</li>
+<li><strong>CSF</strong> identifies ground using a simulated cloth
+surface (via the <code>RCSF</code> backend) and labels selected points
+with class 2. All arguments to <code>csf()</code> use package
+defaults.</li>
+<li><strong>KNN-IDW</strong> interpolates ground elevation from the
+nearest <code>k=10</code> ground points using inverse-distance weights
+with power <code>p=2</code>; it subtracts the modelled ground height
+from each input Z.</li>
+<li>Ground points must be present: this runner fails explicitly if fewer
+than 10 class-2 points exist for <code>k=10</code> rather than silently
+substituting a different method.</li>
+<li>The algorithm’s other <code>lidR</code> default settings (including
+its search-radius limit) apply.</li>
+<li>These methods assume appropriate linear coordinate units and
+reasonably classified terrain. Geographic longitude/latitude coordinates
+are not suitable for metre-based neighborhood and terrain operations
+without a suitable projection.</li>
 </ul>
-<p><strong>Important:</strong> The coordinates must be comparable metric
-XYZ measurements. Geographic longitude/latitude degrees are not suitable
-for 3D Euclidean SOR. Do not apply the filter to geographic CRS
-coordinates without first converting to a suitable projected/local
-metric CRS. This extension does not automatically reproject data. The
-operation is in-memory and requires
-<code>number_of_points &gt; sor_k</code>; filtering very large files may
-require significant RAM. <code>--max-sor-removed</code> is an extra
-safeguard but not a substitute for QC.</p>
+<p>The normalized Z values may still be slightly or substantially
+negative. <strong>No points are automatically dropped or clipped solely
+because <code>Z &lt; 0</code>.</strong> The per-file
+<code>processing.negative_heights</code> JSON field records count,
+fraction, minimum, and maximum. A warning is emitted when minimum
+normalized Z is below -0.5 units; a value such as -20 m deserves
+checking the CSF ground surface and tile-boundary context. It is not
+repaired by shifting all heights to zero.</p>
 </div>
-<div id="normalization-algorithm-and-interpretation" class="section level2">
-<h2>Normalization: algorithm and interpretation</h2>
-<p>Use <code>--normalize</code> to select <em>one</em> of the
-following:</p>
-<div id="none-preserve-original-elevations" class="section level3">
-<h3><code>none</code> — preserve original elevations</h3>
-<p>No Z normalization. This is the default and safest setting for
-preserving surveyed absolute elevation.</p>
-</div>
-<div id="ground-height-above-local-terrain-recommended-for-forest-canopy-analyses" class="section level3">
-<h3><code>ground</code> — height above local terrain (recommended for
-forest canopy analyses)</h3>
-<p><code>--normalize ground</code> calls:</p>
-<pre class="r"><code>lidR::normalize_height(las, lidR::tin(), use_class = 2L)</code></pre>
-<p>It estimates a local ground surface from LAS points with
-<code>Classification == 2</code> using a triangulated irregular network
-(TIN) and subtracts interpolated terrain elevation from point Z. The
-resulting Z represents <strong>height above the estimated terrain
-surface</strong>, not survey elevation [4, 5].</p>
-<p><strong>Prerequisites:</strong> Sufficient, correctly classified
-class-2 ground points (at least three noncollinear XY points), and
-adequate ground coverage for the TIN. If a file is not
-ground-classified, this extension raises an error instead of silently
-treating the minimum Z as terrain. It does <strong>not</strong>
-automatically classify ground or build a shared DTM across tiles. SOR
-runs <strong>before</strong> this normalization, which can remove ground
-points if SOR settings are too aggressive; compare ground coverage
-before/after when necessary.</p>
-<p><strong>Caution:</strong> The LAS header may still contain a source
-CRS that refers to the original vertical coordinate system while Z now
-expresses relative height above ground. The JSON processing report makes
-the change explicit. Do not interpret normalized Z as geodetic
-elevation. Keep original scans for geospatial integration or inverse
-transformations.</p>
-</div>
-<div id="z-min-subtract-the-minimum-z" class="section level3">
-<h3><code>z-min</code> — subtract the minimum Z</h3>
-<p><code>--normalize z-min</code> performs:</p>
-<pre class="r"><code>Z_new &lt;- Z_original - min(Z_original)</code></pre>
-<p>The minimum resulting Z is 0. This <strong>is not ground
-normalization</strong>: one global shift cannot represent sloping or
-uneven terrain. It can be useful for simple local coordinate conventions
-or exploratory single-file analyses when no reliable ground classes
-exist.</p>
-</div>
-<div id="what-is-not-implemented" class="section level3">
-<h3>What is not implemented</h3>
-<p>This extension does not use min-max normalization to
-<code>[0, 1]</code>, z-score normalization of XYZ, unit-sphere
-normalization, or automatic ground-classification algorithms. These
-would change the physical meaning or scale of coordinates and should be
-added only for a clearly defined downstream use (e.g. deep
-learning).</p>
-</div>
-</div>
-<div id="outputs-and-provenance" class="section level2">
-<h2>Outputs and provenance</h2>
-<div id="single-file-example" class="section level3">
-<h3>Single-file example</h3>
-<pre class="text"><code>results/plot01/
-├── plot01.laz
-├── plot01.json
-├── plot01.log.jsonl
-└── plot01_convex_hull_wgs84.GeoJSON  # only if upstream CRS/geometry allows</code></pre>
+<div id="xyz-only-float32-ply-format-and-coordinate-transforms" class="section level2">
+<h2>7. XYZ-only float32 PLY format and coordinate transforms</h2>
+<p>Each <code>.ply</code> includes exactly three per-vertex
+properties:</p>
+<pre class="text"><code>ply
+format binary_little_endian 1.0
+element vertex N
+property float x
+property float y
+property float z
+end_header</code></pre>
+<p>Each vertex is encoded as 12 bytes: little-endian IEEE-754 32-bit
+floats for <code>x</code>, <code>y</code>, then <code>z</code>,
+compatible with NumPy <code>np.float32</code>. There are no vertex
+colours, normals, classifications, faces, or Extra Bytes in the PLY
+payload.</p>
+<p><strong>XY centre shift</strong> is computed using the bounding-box
+midpoint:</p>
+<p><span class="math display">\[
+C_x = X_{min} + \frac{X_{max} - X_{min}}{2}, \quad
+C_y = Y_{min} + \frac{Y_{max} - Y_{min}}{2}
+\]</span></p>
+<p><span class="math display">\[
+x&#39; = X - C_x,\qquad y&#39; = Y - C_y,\qquad z&#39; = Z
+\]</span></p>
 <ul>
-<li><code>plot01.laz</code>: original standardization followed by any
-requested processing; retains supported LAS dimensions and unaffected
-per-point attributes for points that remain.</li>
-<li><code>plot01.json</code>: original
-<code>before_standardization</code> and
-<code>after_standardization</code> sections, plus this extension’s
-<code>after_processing</code> and <code>processing</code> sections,
-including counts and chosen methods. <strong>The existing
-<code>after_standardization</code> section is measured before
-SOR/normalization</strong>.</li>
-<li><code>plot01.log.jsonl</code>: original validator log
-(pre-postprocessing). The additional operations are recorded in JSON
-metadata, not retrospectively inserted into the upstream log.</li>
-<li>GeoJSON hull: generated by the upstream tool only when it can
-transform the geometry to WGS84. If SOR is run, the extension
-recalculates its XY convex hull from the retained points, when the
-upstream WGS84 hull exists.</li>
+<li><strong>Single-file mode</strong>: compute <code>(C_x, C_y)</code>
+from that processed file’s current XY extents.</li>
+<li><strong>Collection mode with <code>--ply-xy-origin auto</code>
+(default)</strong>: compute <strong>one shared centre</strong> from the
+original collection’s per-tile convex hull XY extents and use it for
+every tile. This retains the relative positions of the tile data. The
+upstream collection summary and batch manifest record how the tiles were
+analysed.</li>
+<li><strong><code>--ply-xy-origin file</code></strong>: centre each tile
+independently. Useful for independent per-tree models,
+<strong>not</strong> for later spatially joining tiles.</li>
+<li><strong>Z</strong>: write the current LAS Z
+<strong>unchanged</strong>. If <code>--normalize ground</code> was used,
+this is KNN-IDW ground-relative height; if <code>--normalize none</code>
+was used, this is unnormalized Z.</li>
+<li>The writer does <strong>not</strong> subtract <code>min_z</code>,
+clip negative heights, or re-run normalization.</li>
 </ul>
-<p>Example abbreviated processing metadata (illustrative, not a real
-run):</p>
-<pre class="json"><code>{
-  &quot;after_processing&quot;: { &quot;point_count&quot;: 99500 },
-  &quot;processing&quot;: {
-    &quot;points_before&quot;: 100000,
-    &quot;points_after&quot;: 99500,
-    &quot;sor&quot;: {
-      &quot;enabled&quot;: true,
-      &quot;neighbours&quot;: 20,
-      &quot;std_multiplier&quot;: 2,
-      &quot;points_removed&quot;: 500
-    },
-    &quot;normalization&quot;: {
-      &quot;method&quot;: &quot;ground&quot;,
-      &quot;applied&quot;: true,
-      &quot;algorithm&quot;: &quot;lidR::tin()&quot;
-    },
-    &quot;upstream_project&quot;: &quot;https://github.com/3dTrees-earth/3dtrees-pc-standard&quot;,
-    &quot;runner&quot;: &quot;run_local.R&quot;
-  }
-}</code></pre>
+<p>PLY itself does not carry a geospatial reference system or the
+original XY centre. The accompanying JSON metadata includes
+<code>x_origin</code>, <code>y_origin</code>, <code>xy_transform</code>,
+<code>z_method</code>, and <code>negative_z_points</code> so coordinates
+can be reconstructed. The exported <code>float32</code> cannot exactly
+represent every original high-precision double value; centre-shifting
+limits loss of precision for large UTM-like coordinates.</p>
 </div>
-<div id="collection-example" class="section level3">
-<h3>Collection example</h3>
-<pre class="text"><code>results/batch/
-├── collection_summary.json                # upstream check of input collection
-├── collection_processing_summary.json     # extension summary of batch outputs
+<div id="outputs-and-tests" class="section level2">
+<h2>8. Outputs and tests</h2>
+<p>For a two-tile collection with
+<code>--collection-action standardize --export-ply</code>, typical
+output is:</p>
+<pre class="text"><code>results_batch/
+├── collection_summary.json                 # original pre-processing consistency check
+├── collection_processing_summary.json      # processed file list and worker outcomes
+├── worker_logs/                            # parallel run logs (if workers &gt; 1)
 └── standardized/
-    ├── tile01.laz
-    ├── tile01.json
-    ├── tile01.log.jsonl
+    ├── tile01.laz                           # upstream validation + new processing
+    ├── tile01.json                          # before/after metadata and processing QC
+    ├── tile01.ply                           # XY-centred XYZ float32
     ├── tile02.laz
     ├── tile02.json
-    └── ...</code></pre>
-<p><strong>Reproducibility guidance:</strong> Record the original
-dataset IDs, software versions (<code>R.version.string</code>,
-<code>packageVersion(&quot;lidR&quot;)</code>,
-<code>packageVersion(&quot;dbscan&quot;)</code>), CRS/units, processing flags,
-tile boundaries, ground-classification method, and whether the project
-was run in check-only or standardize collection mode.</p>
+    └── tile02.ply</code></pre>
+<p>The original standardizer may additionally write
+<code>.log.jsonl</code> and convex-hull GeoJSON files.</p>
+<p>Run all tests in the repository root:</p>
+<pre class="bash"><code>Rscript run_local.R --help
+Rscript tests/test_cli.R
+Rscript tests/test_processing.R
+Rscript tests/test_ply.R
+Rscript tests/test_parallel.R
+Rscript tests/test_pipeline.R           # integration, requires lidR + RCSF</code></pre>
+<p>Optionally inspect a generated PLY with NumPy:</p>
+<pre class="bash"><code>python -m pip install numpy
+python scripts/verify_ply_numpy.py results_batch/standardized/tile01.ply</code></pre>
+<p>The verifier checks the header, vertex count, payload byte length,
+XYZ names, and <code>np.float32</code> dtype. It prints Z range and the
+count of negative Z values; <strong>negative values are not treated as a
+binary format error</strong>.</p>
 </div>
+<div id="limitations-and-quality-control" class="section level2">
+<h2>9. Limitations and quality control</h2>
+<ul>
+<li><strong>Not an official 3DTrees release.</strong> Keep the upstream
+checkout intact and review the original project’s licensing
+information.</li>
+<li><strong>Local R installation differs from Docker.</strong> The
+upstream <code>Dockerfile</code> installs a patched <code>rlas</code>
+build; atypical Extra Bytes may require its modifications on your
+host.</li>
+<li><strong>Each tile is normalized independently.</strong> CSF/IDW run
+on each LAS/LAZ file, not a stitched collection. Points close to a
+boundary may be inaccurately modelled if neighbouring terrain points are
+absent. For rigorous seamless terrain normalization, consider buffered
+tiles or a shared DTM in a follow-up implementation.</li>
+<li><strong>Ground labels may change.</strong>
+<code>--normalize ground</code> deliberately reruns CSF; it does not
+merely trust existing class-2 points.</li>
+<li><strong>No implicit noise or ground processing.</strong> You must
+pass <code>--sor</code> and <code>--normalize ground</code> to request
+the full pipeline. The defaults preserve the prior local standardizer
+behavior.</li>
+<li><strong>Possible negative normalized Z.</strong> A minimum around
+-20 m indicates a serious ground-model/outlier concern. Check how many
+points are negative, whether the negative values cluster at tile edges,
+whether wrong points were classed as ground, and whether SOR was run. Do
+not mask this by shifting Z or automatically dropping these points.</li>
+<li><strong>XY coordinate systems:</strong> for shared collection
+centring, all tiles must have the same valid planar CRS. The upstream
+standardizer has a fallback for invalid CRS that can change XY
+coordinates; any such repair should be audited before relying on a
+shared origin.</li>
+<li><strong>Memory:</strong> the upstream collection check runs
+serially, then each worker holds a LAS/LAZ in RAM and may use additional
+memory during CSF/IDW. Begin with <code>--workers 2</code>; raise it
+only with sufficient memory.</li>
+<li><strong>Safety:</strong> existing generated outputs are not
+overwritten without <code>--overwrite</code>. Keep the raw LAS/LAZ
+sources unchanged.</li>
+<li><strong>Runtime validation:</strong> the code, package layout, and
+PLY format were reviewed, but the full R/lidR/CSF pipeline must still be
+tested on your local R installation and representative LiDAR files.</li>
+</ul>
 </div>
-<div id="important-cautions-and-limitations" class="section level2">
-<h2>Important cautions and limitations</h2>
+<div id="references-and-attribution" class="section level2">
+<h2>10. References and attribution</h2>
 <ol style="list-style-type: decimal">
-<li><strong>Source code dependency:</strong> This extension requires the
-original upstream <code>src/</code> and <code>geodata/</code> files. If
-they change substantially in a future release, the local wrapper may
-need updating. Pin a tested upstream commit for reproducibility.</li>
-<li><strong>Not scientifically validated on your data:</strong> SOR can
-remove sparse legitimate forest returns; height normalization can fail
-or introduce artifacts where ground observations are sparse. Inspect
-before/after outputs.</li>
-<li><strong>In-memory processing:</strong> Original
-<code>lidR::readLAS()</code> loads files into memory. SOR also
-constructs k-nearest-neighbor information; consider tiling extremely
-large clouds before running, but assess tile-edge effects.</li>
-<li><strong>Upstream CRS behavior is retained:</strong> The original
-standardizer may assign a <em>placeholder/fake EPSG:4978</em> to
-coordinate data when its CRS is invalid. This is <strong>not a true
-reprojection</strong> and must not be interpreted as genuine
-Earth-centered coordinates. Review metadata and restore correct CRS from
-authoritative source metadata when available.</li>
-<li><strong>Unusual Extra Bytes:</strong> Upstream uses a custom
-<code>rlas</code> patch in Docker. Local CRAN <code>rlas</code> does not
-automatically include it. Do an Extra Bytes fidelity comparison before
-relying on local outputs containing unusual dimensions.</li>
-<li><strong>Geometry and units:</strong> This extension assumes finite
-XYZ data in consistent units, ideally projected metres or local metres.
-It does not reproject XY, merge tiles, or create globally consistent
-ground surfaces.</li>
-<li><strong>Output file safety:</strong> Existing outputs are protected
-unless <code>--overwrite</code> is specified; source inputs are not
-intentionally overwritten. However, failures late in the upstream
-process or post-processing can leave intermediate output files. Inspect
-and clean the output directory before rerunning failed jobs.</li>
-<li><strong>Collection-level report semantics:</strong>
-<code>collection_summary.json</code> is a
-<strong>pre-processing</strong> quality check; it must not be treated as
-a QA report for the final filtered collection.</li>
-<li><strong>File naming:</strong> The original runner derives output
-stems from its input filenames; use lowercase
-<code>.las</code>/<code>.laz</code> suffixes for best compatibility with
-the upstream script.</li>
-<li><strong>LAZ compression:</strong>
-<code>lidR</code>/<code>rlas</code> must be able to read and write LAZ
-on the local OS; validate on a small file after installation.</li>
+<li><strong>Original repository:</strong> 3dTrees-earth. <a href="https://github.com/3dTrees-earth/3dtrees-pc-standard"><em>3dtrees-pc-standard:
+LAS/LAZ file checks and standardization</em></a>. Original validation,
+CRS checks, standardization, and collection QC.</li>
+<li><strong>SOR:</strong> <code>lidR</code> package documentation, <a href="https://search.r-project.org/CRAN/refmans/lidR/html/noise_sor.html">Noise
+Segmentation Algorithm: <code>sor()</code></a>. Defines <code>k</code>,
+<code>m</code> and <code>quantile=TRUE</code> threshold behavior;
+references the Point Cloud Library SOR method.</li>
+<li><strong>CSF:</strong> <code>lidR</code> documentation, <a href="https://rdrr.io/cran/lidR/man/gnd_csf.html">Ground Segmentation
+Algorithm: <code>csf()</code></a>; underlying implementation <a href="https://cran.r-project.org/package=RCSF">RCSF</a>.</li>
+<li><strong>KNN-IDW:</strong> <code>lidR</code> documentation, <a href="https://rdrr.io/cran/lidR/man/dtm_idw.html">Spatial Interpolation
+Algorithm: <code>knnidw()</code></a>, with defaults <code>k=10</code>,
+<code>p=2</code>; <a href="https://rdrr.io/cran/lidR/man/normalize.html">Normalize point
+cloud</a>.</li>
+<li><strong>Conceptual background:</strong> <a href="https://r-lidar.github.io/lidRbook/gnd.html">The lidR book —
+Ground classification</a> and <a href="https://r-lidar.github.io/lidRbook/normalization.html">Height
+normalization</a>.</li>
+<li><strong>PLY:</strong> <a href="https://paulbourke.net/dataformats/ply/">Polygon File Format
+(PLY)</a>, binary little-endian and vertex property conventions.</li>
 </ol>
-</div>
-<div id="testing-and-validation" class="section level2">
-<h2>Testing and validation</h2>
-<p>Run the included unit tests from the repository root:</p>
-<pre class="bash"><code>Rscript tests/test_processing.R</code></pre>
-<p>These tests check the SOR core on a synthetic cloud with one distant
-outlier, check minimum-Z shifting, and check bad-argument rejection.
-They do <strong>not</strong> exercise the full original standardizer.
-This extension was prepared against the GitHub source and <strong>has
-not been end-to-end executed on a machine with R, lidR, and LAZ I/O
-available</strong>; please run the integration checks below before a
-scientific or production deployment.</p>
-<p>Recommended integration checks with real LAS/LAZ test data:</p>
-<ol style="list-style-type: decimal">
-<li>Standardize one small known-good LAS file with no extra flags and
-compare output counts, CRS, attributes, and JSON with the upstream
-tool.</li>
-<li>Add a known isolated XYZ outlier; check that SOR removes it and logs
-the correct count, with point classification and Extra Bytes preserved
-on all remaining points.</li>
-<li>Use a ground-classified terrain scan with non-flat ground. Confirm
-the <code>ground</code> result is height above terrain and not merely
-min-Z shifted.</li>
-<li>Run collection check-only and confirm no LAZ output is written.</li>
-<li>Run collection standardization with two files; verify per-file
-output, batch summary, tile attributes, and coordinates near shared
-boundaries.</li>
-<li>Re-run without <code>--overwrite</code> and confirm existing files
-are protected.</li>
-<li>Compare results containing uncommon Extra Bytes against the original
-patched-<code>rlas</code> Docker reference and use only after verifying
-fidelity.</li>
-</ol>
-</div>
-<div id="why-r-rather-than-python" class="section level2">
-<h2>Why R rather than Python</h2>
-<p>For <strong>this particular repository</strong>, extending R is the
-lowest-risk starting point: existing validation, CRS checking, Extra
-Bytes handling, and collection metadata are already implemented in R. A
-Python rewrite would be a <strong>new implementation</strong>, not
-merely a change in programming language, and would require validating
-that all upstream checks and outputs remain equivalent.</p>
-<p>Python would become attractive if you plan substantial later
-development around Open3D, PDAL, machine-learning preprocessing, or
-integration into a primarily Python project. Docker and programming
-language are separate decisions: R runs locally without Docker, as shown
-here.</p>
-</div>
-<div id="acknowledgments-and-references" class="section level2">
-<h2>Acknowledgments and references</h2>
-<p>This extension builds on the original <strong>3DTrees LAS/LAZ
-Validation and Standardization Tool</strong> maintained by the <a href="https://3dtrees.earth/">3Dtrees.earth</a> project. The original
-source provides the validation/standardization pipeline, CRS checks,
-metadata and per-collection consistency checks. The new SOR and
-normalization calls are implemented in separate files; they should not
-be attributed to the original upstream project unless merged by its
-maintainers.</p>
-<ol style="list-style-type: decimal">
-<li><strong>3Dtrees.earth.</strong> <em>3dtrees-pc-standard: LAS/LAZ
-file checks and standardization</em>. GitHub repository. <a href="https://github.com/3dTrees-earth/3dtrees-pc-standard" class="uri">https://github.com/3dTrees-earth/3dtrees-pc-standard</a>
-(accessed 23 November 2026).</li>
-<li><strong>Point Cloud Library (PCL).</strong> <em>Removing outliers
-using a StatisticalOutlierRemoval filter</em>. <a href="https://pcl.readthedocs.io/projects/tutorials/en/master/statistical_outlier.html" class="uri">https://pcl.readthedocs.io/projects/tutorials/en/master/statistical_outlier.html</a>
-(accessed 23 November 2026).</li>
-<li><strong>Hahsler, M., Piekenbrock, M., and Doran, D.</strong>
-<code>dbscan</code> R package, <code>kNN()</code> documentation. <a href="https://michael.hahsler.net/dbscan/reference/kNN.html" class="uri">https://michael.hahsler.net/dbscan/reference/kNN.html</a>
-(accessed 23 November 2026).</li>
-<li><strong>Roussel, J.-R. et al.</strong> <code>lidR</code> R package
-documentation, <code>normalize_height()</code> and terrain
-interpolation. <a href="https://cran.r-project.org/web/packages/lidR/refman/lidR.html" class="uri">https://cran.r-project.org/web/packages/lidR/refman/lidR.html</a>
-(accessed 23 November 2026).</li>
-<li><strong>lidR book.</strong> <em>Height normalization</em>. <a href="https://r-lidar.github.io/lidRbook/normalization.html" class="uri">https://r-lidar.github.io/lidRbook/normalization.html</a>
-(accessed 23 November 2026).</li>
-<li><strong>R-spatial.</strong> <code>sf</code> package and installation
-information. <a href="https://r-spatial.github.io/sf/" class="uri">https://r-spatial.github.io/sf/</a> (accessed 23 November
-2026).</li>
-</ol>
-<p>For scholarly citation, use the published software/method references
-recommended by the upstream projects and record a release tag/commit
-hash for your reproducible analysis. This README cites the directly
-inspected original repository and relevant method documentation; it is
-<strong>not</strong> a claim that this extension has been released by
-the original maintainers.</p>
+<p>The <code>local/</code> scripts and new CLI are extensions to
+upstream code, not replacements for the original repository’s
+<code>src/</code> scripts.</p>
 </div>
 </div>
 

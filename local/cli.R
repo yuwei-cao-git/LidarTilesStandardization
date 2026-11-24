@@ -26,16 +26,19 @@ local_help <- function() {
     "  --approx-lat NUMBER            Optional WGS84 latitude for collection",
     "",
     "Optional processing (only for single_file or collection standardize):",
-    "  --sor                          Enable Statistical Outlier Removal (3D)",
+    "  --sor                          Classify SOR noise (class 18), then remove",
     "  --sor-k INTEGER                Number of nearest neighbours; default: 20",
-    "  --sor-sd-multiplier NUMBER     SOR cutoff multiplier; default: 2",
+    "  --sor-m NUMBER                 SOR quantile cutoff; default: 0.9995",
+    "                                quantile=TRUE (fixed, not an SD multiplier)",
     "  --max-sor-removed NUMBER       Maximum allowed removal fraction; default: 0.5",
-    "  --normalize none|ground|z-min  Default: none",
-    "                                ground requires class-2 points; z-min is a Z shift",
+    "  --ground-classify              Run CSF ground classification (defaults)",
+    "                                Automatically enabled by --normalize ground",
+    "  --normalize none|ground        Default: none",
+    "                                ground uses CSF followed by KNN-IDW k=10 p=2",
     "  --export-ply                   Write an additional binary XYZ float32 .ply",
-    "                                PLY Z uses LAS normalized Z, or Z-min if --normalize none",
+    "                                PLY preserves LAS Z exactly; no Z-min shift",
     "  --ply-xy-origin auto|file|collection",
-    "                                Default: auto (file in single, shared in collection)",
+    "                                Default: auto (file-centre in single; shared collection-centre)",
     "",
     "Behavior:",
     "  --overwrite                    Replace existing outputs (not input files)",
@@ -75,7 +78,8 @@ parse_local_args <- function(argv = commandArgs(trailingOnly = TRUE)) {
     approx_lat = NA_real_,
     sor = FALSE,
     sor_k = 20L,
-    sor_sd_multiplier = 2,
+    sor_m = 0.9995,
+    ground_classify = FALSE,
     max_sor_removed = 0.5,
     normalize = "none",
     overwrite = FALSE,
@@ -91,7 +95,8 @@ parse_local_args <- function(argv = commandArgs(trailingOnly = TRUE)) {
     "collection-action" = "string", "min-density" = "integer",
     "removeable-attributes" = "words", "approx-lon" = "double",
     "approx-lat" = "double", "sor" = "flag", "sor-k" = "integer",
-    "sor-sd-multiplier" = "double", "max-sor-removed" = "double",
+    "sor-m" = "double", "ground-classify" = "flag",
+    "max-sor-removed" = "double",
     "normalize" = "string", "overwrite" = "flag",
     "continue-on-error" = "flag", "workers" = "integer",
     "export-ply" = "flag", "ply-xy-origin" = "string",
@@ -160,8 +165,11 @@ parse_local_args <- function(argv = commandArgs(trailingOnly = TRUE)) {
   if (!opts$collection_action %in% c("check", "standardize")) {
     stop("--collection-action must be 'check' or 'standardize'.")
   }
-  if (!opts$normalize %in% c("none", "ground", "z-min")) {
-    stop("--normalize must be 'none', 'ground' or 'z-min'.")
+  if (!opts$normalize %in% c("none", "ground")) {
+    stop("--normalize must be 'none' or 'ground'. Z-min is no longer supported.")
+  }
+  if (!is.finite(opts$sor_m) || opts$sor_m <= 0 || opts$sor_m >= 1) {
+    stop("--sor-m must be strictly between 0 and 1 (quantile threshold).")
   }
   if (!opts$ply_xy_origin %in% c("auto", "file", "collection")) {
     stop("--ply-xy-origin must be auto, file or collection.")

@@ -12,15 +12,17 @@ assert_error <- function(args) {
 
 x <- parse_local_args(c("--dataset-path", "tree.laz", "--output-dir=out"))
 stopifnot(x$method == "single_file", x$collection_action == "check",
-          x$normalize == "none", !x$sor, x$sor_k == 20L,
+          x$normalize == "none", !x$sor, x$sor_k == 20L, x$sor_m == 0.9995,
+          !x$ground_classify,
           !x$export_ply, x$workers == 1L)
 
 y <- parse_local_args(c("--dataset_path=folder", "--output_dir", "out",
                         "--method", "collection", "--collection-action", "standardize",
-                        "--sor", "--sor-k", "15", "--sor-sd-multiplier", "1.5",
+                        "--sor", "--sor-k", "15", "--sor-m", "0.9995",
+                        "--ground-classify",
                         "--normalize", "ground", "--continue-on-error",
                         "--workers", "4", "--export-ply", "--ply-xy-origin", "collection"))
-stopifnot(y$sor, y$sor_k == 15L, y$sor_sd_multiplier == 1.5,
+stopifnot(y$sor, y$sor_k == 15L, y$sor_m == 0.9995, y$ground_classify,
           y$normalize == "ground", y$collection_action == "standardize",
           y$continue_on_error, y$export_ply, y$workers == 4L,
           y$ply_xy_origin == "collection")
@@ -36,6 +38,9 @@ assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--normalize
 assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--unknown"))
 assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--sor=true"))
 assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--workers", "0"))
+assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--sor-m", "2"))
+assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--normalize", "z-min"))
+assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--sor-sd-multiplier", "2"))
 assert_error(c("--dataset-path", "tree.laz", "--output-dir", "out", "--ply-xy-origin", "bad"))
 
 cat("Local CLI parser tests passed.\n")

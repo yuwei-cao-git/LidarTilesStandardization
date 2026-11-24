@@ -42,3 +42,5 @@ print(f"OK: {args.ply} — {n:,} points; x,y,z each np.float32, stride={dtype.it
 print(f"X range: {points['x'].min():.3f} .. {points['x'].max():.3f}")
 print(f"Y range: {points['y'].min():.3f} .. {points['y'].max():.3f}")
 print(f"Z range: {points['z'].min():.3f} .. {points['z'].max():.3f}")
+
+print(f"Negative-Z points: {int(np.count_nonzero(points['z'] < 0)):,} (preserved for QC)")

@@ -23,7 +23,8 @@ writeLines(c(
 config <- list(root_output = root, standardized_dir = standardized,
                script_path = script, rscript_path = file.path(R.home("bin"), "Rscript"),
                min_density = 10L, sor = FALSE, sor_k = 20L,
-               sor_sd_multiplier = 2, max_sor_removed = .5,
+               sor_m = 0.9995, ground_classify = TRUE,
+               max_sor_removed = .5,
                normalize = "none", overwrite = FALSE,
                removeable_attributes = character(0), export_ply = TRUE,
                ply_xy_origin = "collection", origin_x = 1000, origin_y = 2000)

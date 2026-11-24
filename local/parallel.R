@@ -13,11 +13,12 @@ run_collection_worker <- function(filepath, config) {
     "--output-dir", shQuote(config$standardized_dir),
     "--min-density", as.character(config$min_density),
     "--sor-k", as.character(config$sor_k),
-    "--sor-sd-multiplier", sprintf("%.17g", config$sor_sd_multiplier),
+    "--sor-m", sprintf("%.17g", config$sor_m),
     "--max-sor-removed", sprintf("%.17g", config$max_sor_removed),
     "--normalize", config$normalize
   )
   if (config$sor) args <- c(args, "--sor")
+  if (config$ground_classify) args <- c(args, "--ground-classify")
   if (config$overwrite) args <- c(args, "--overwrite")
   if (length(config$removeable_attributes)) {
     args <- c(args, "--removeable-attributes", shQuote(config$removeable_attributes))

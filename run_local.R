@@ -23,9 +23,13 @@ for (p in c(file.path(src_dir, "run_single.R"),
             file.path(repo_dir, "local", "parallel.R"))) {
   if (!file.exists(p)) stop("Required file is missing: ", p)
 }
-required <- c("lidR", "sf", "jsonlite", "logger", "data.table", "dbscan")
+required <- c("lidR", "sf", "jsonlite", "logger", "data.table")
 missing <- required[!vapply(required, requireNamespace, logical(1), quietly = TRUE)]
 if (length(missing)) stop("Install missing R packages: ", paste(missing, collapse = ", "))
+if ((opts$normalize == "ground" || opts$ground_classify) &&
+    !requireNamespace("RCSF", quietly = TRUE)) {
+  stop("CSF classification requires R package RCSF. Run: Rscript install_packages.R")
+}
 suppressPackageStartupMessages({library(lidR); library(sf); library(logger); library(data.table)})
 source(file.path(src_dir, "helper_functions.R"), local = TRUE)
 source(file.path(repo_dir, "local", "processing.R"), local = TRUE)
@@ -37,8 +41,8 @@ if (opts$method == "single_file" && dir.exists(opts$dataset_path)) stop("Single-
 if (opts$method == "collection" && !dir.exists(opts$dataset_path)) stop("Collection mode needs a folder.")
 if (opts$method == "single_file" && !grepl("\\.la[sz]$", opts$dataset_path, ignore.case = TRUE)) stop("Input must be .las or .laz.")
 if (opts$method == "collection" && opts$collection_action == "check" &&
-    (opts$sor || opts$normalize != "none" || opts$export_ply)) {
-  stop("Collection check is read-only. Set --collection-action standardize to use --sor, --normalize, or --export-ply.")
+    (opts$sor || opts$ground_classify || opts$normalize != "none" || opts$export_ply)) {
+  stop("Collection check is read-only. Use --collection-action standardize for preprocessing and PLY export.")
 }
 if (opts$workers > 1L && !(opts$method == "collection" && opts$collection_action == "standardize")) {
   stop("--workers > 1 is supported only in collection standardize mode.")
@@ -50,10 +54,7 @@ if (opts$method == "single_file" && opts$export_ply && opts$ply_xy_origin == "co
 if (xor(is.na(opts$approx_lon), is.na(opts$approx_lat))) stop("Use --approx-lon and --approx-lat together.")
 if (!is.na(opts$approx_lon) && (!is.finite(opts$approx_lon) || abs(opts$approx_lon) > 180)) stop("Invalid longitude.")
 if (!is.na(opts$approx_lat) && (!is.finite(opts$approx_lat) || abs(opts$approx_lat) > 90)) stop("Invalid latitude.")
-if (opts$sor_k < 1L || !is.finite(opts$sor_sd_multiplier) || opts$sor_sd_multiplier < 0 ||
-    !is.finite(opts$max_sor_removed) || opts$max_sor_removed < 0 || opts$max_sor_removed >= 1) {
-  stop("Invalid SOR parameters. k >= 1, sd multiplier >= 0, max removal fraction in [0,1).")
-}
+validate_preprocessing_options(opts$sor_k, opts$sor_m, opts$max_sor_removed, opts$normalize)
 dir.create(opts$output_dir, recursive = TRUE, showWarnings = FALSE)
 output_folder <- normalizePath(opts$output_dir, mustWork = TRUE)
 input_path <- normalizePath(opts$dataset_path, mustWork = TRUE)
@@ -133,10 +134,10 @@ process_one <- function(filepath) {
   # Original single-file validation/standardization, including CRS/extra-bytes.
   run_upstream("run_single.R", target_env = environment())
   if (!file.exists(target)) stop("The upstream standardizer did not produce: ", target)
-  if (opts$sor || opts$normalize != "none") {
+  if (opts$sor || opts$ground_classify || opts$normalize != "none") {
     las <- lidR::readLAS(target)
     result <- process_las(las, sor = opts$sor, sor_k = opts$sor_k,
-                          sor_sd_multiplier = opts$sor_sd_multiplier,
+                          sor_m = opts$sor_m, ground_classify = opts$ground_classify,
                           normalize = opts$normalize, max_sor_removed = opts$max_sor_removed)
     temp <- tempfile(pattern = ".tmp_processed_", tmpdir = output_folder, fileext = ".laz")
     on.exit(unlink(temp), add = TRUE)
@@ -157,12 +158,14 @@ process_one <- function(filepath) {
     report <- list(points_before = as.integer(nrow(las@data)),
                    points_after = as.integer(nrow(las@data)),
                    sor = list(enabled = FALSE, points_removed = 0L),
-                   normalization = list(method = "none", applied = FALSE))
+                   ground_classification = list(enabled = FALSE),
+                   normalization = list(method = "none", applied = FALSE),
+                   negative_heights = count_negative_z(las@data$Z))
   }
   ply_report <- list(enabled = FALSE)
   if (opts$export_ply) {
-    # In a collection, use one common XY offset so tile placement survives.
-    # In a separate worker, the collection offset is passed via CLI options.
+    # In a collection, use one common XY centre so tile placement survives.
+    # In a separate worker, the collection centre is passed via CLI options.
     xy_mode <- if (opts$ply_xy_origin == "auto") {
       if (opts$method == "collection") "collection" else "file"
     } else opts$ply_xy_origin
@@ -190,10 +193,9 @@ process_one <- function(filepath) {
        ply = if (opts$export_ply) plypath else NULL, success = TRUE)
 }
 
-# Derive the collection's common XY origin from the original collection
-# checker: its per-tile convex hull contains the true point XY extrema.  This
-# avoids assuming LAS headers' declared bounds are correct.
-collection_origin_from_hulls <- function(infos) {
+# Derive shared bounding-box XY centre from the collection check's convex
+# hull coordinates (not LAS header values). Shared centre preserves tile layout.
+collection_center_from_hulls <- function(infos) {
   if (!length(infos)) stop("Collection contains no valid tile hulls.")
   xs <- vapply(infos, function(z) {
     h <- z$concave_hull
@@ -205,8 +207,11 @@ collection_origin_from_hulls <- function(infos) {
     if (is.null(h) || !"Y" %in% names(h)) stop("Missing tile hull Y values.")
     min(as.numeric(h$Y))
   }, numeric(1))
-  out <- c(x = min(xs), y = min(ys))
-  if (any(!is.finite(out))) stop("Collection XY origin could not be calculated.")
+  max_xs <- vapply(infos, function(z) max(as.numeric(z$concave_hull$X)), numeric(1))
+  max_ys <- vapply(infos, function(z) max(as.numeric(z$concave_hull$Y)), numeric(1))
+  out <- c(x = min(xs) + (max(max_xs) - min(xs)) / 2,
+           y = min(ys) + (max(max_ys) - min(ys)) / 2)
+  if (any(!is.finite(out))) stop("Collection XY centre could not be calculated.")
   out
 }
 
@@ -231,14 +236,14 @@ if (opts$method == "single_file") {
            "Reproject inputs to a common metric CRS or use --ply-xy-origin file.")
     }
     collection_xy_origin <- if (opts$export_ply && xy_mode == "collection") {
-      collection_origin_from_hulls(files_info)
+      collection_center_from_hulls(files_info)
     } else c(x = NA_real_, y = NA_real_)
     # The original collection script leaves its last loaded LAS in 'las'.
     # Discard it before launching multiple memory-intensive worker processes.
     if (exists("las", inherits = FALSE)) rm(las)
     invisible(gc(verbose = FALSE))
     if (opts$export_ply && xy_mode == "collection") {
-      cat(sprintf("Shared PLY XY origin: X=%.10f, Y=%.10f\n",
+      cat(sprintf("Shared PLY XY centre: X=%.10f, Y=%.10f\n",
                   collection_xy_origin[[1]], collection_xy_origin[[2]]))
     }
 
@@ -264,7 +269,8 @@ if (opts$method == "single_file") {
         min_density = opts$min_density,
         sor = opts$sor,
         sor_k = opts$sor_k,
-        sor_sd_multiplier = opts$sor_sd_multiplier,
+        sor_m = opts$sor_m,
+        ground_classify = opts$ground_classify,
         max_sor_removed = opts$max_sor_removed,
         normalize = opts$normalize,
         overwrite = opts$overwrite,
@@ -295,6 +301,8 @@ if (opts$method == "single_file") {
         z$points_after_processing <- entry$processing$points_after
         z$sor_removed <- entry$processing$sor$points_removed
         z$normalization <- entry$processing$normalization$method
+        z$ground_points <- entry$processing$ground_classification$ground_points
+        z$negative_heights <- entry$processing$negative_heights$count
         results[[i]] <- z
       }
     }
