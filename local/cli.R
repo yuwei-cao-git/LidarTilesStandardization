@@ -44,6 +44,13 @@ local_help <- function() {
     "  --overwrite                    Replace existing outputs (not input files)",
     "  --continue-on-error            In collection standardize, process remaining files",
     "  --workers INTEGER              Parallel collection standardization processes (default: 1)",
+    "  --min-points INTEGER           Skip plot files with < N input points (default: 2000)",
+    "                                Plot modes only; use 0 to disable",
+    "  --raw-plots                    Process cropped raw plots directly: skip the",
+    "                                tile-level geometry report and upstream",
+    "                                coordinate repair, but run SOR/CSF/KNN-IDW",
+    "  --pre-normalized-plots         Skip tile-level collection and upstream plot checks;",
+    "                                preserve already-normalized Z; optional SOR only",
     "  -h, --help                     Print this help and exit",
     "",
     "Options accept --name value or --name=value; --name_with_underscores works too.",
@@ -85,6 +92,9 @@ parse_local_args <- function(argv = commandArgs(trailingOnly = TRUE)) {
     overwrite = FALSE,
     continue_on_error = FALSE,
     workers = 1L,
+    min_points = 2000L,
+    pre_normalized_plots = FALSE,
+    raw_plots = FALSE,
     export_ply = FALSE,
     ply_xy_origin = "auto",
     ply_origin_x = NA_real_,   # internal: used by subprocess worker
@@ -99,6 +109,8 @@ parse_local_args <- function(argv = commandArgs(trailingOnly = TRUE)) {
     "max-sor-removed" = "double",
     "normalize" = "string", "overwrite" = "flag",
     "continue-on-error" = "flag", "workers" = "integer",
+    "min-points" = "integer",
+    "pre-normalized-plots" = "flag", "raw-plots" = "flag",
     "export-ply" = "flag", "ply-xy-origin" = "string",
     "ply-origin-x" = "double", "ply-origin-y" = "double"
   )
@@ -175,6 +187,22 @@ parse_local_args <- function(argv = commandArgs(trailingOnly = TRUE)) {
     stop("--ply-xy-origin must be auto, file or collection.")
   }
   if (opts$workers < 1L) stop("--workers must be a positive integer.")
+  if (opts$min_points < 0L) stop("--min-points must be zero or a positive integer.")
+  if (opts$raw_plots && opts$pre_normalized_plots) {
+    stop("--raw-plots and --pre-normalized-plots are mutually exclusive.")
+  }
+  if (opts$pre_normalized_plots && (opts$normalize != "none" || opts$ground_classify)) {
+    stop("--pre-normalized-plots requires --normalize none and no --ground-classify. The input Z is already normalized.")
+  }
+  if ((opts$raw_plots || opts$pre_normalized_plots) &&
+      opts$method == "collection" && opts$collection_action != "standardize") {
+    stop("--raw-plots/--pre-normalized-plots requires --collection-action standardize for collection mode.")
+  }
+  if ((opts$raw_plots || opts$pre_normalized_plots) &&
+      length(opts$removeable_attributes)) {
+    stop("Plot modes do not run upstream Extra Bytes attribute repair. ",
+         "--removeable-attributes is not supported in plot modes.")
+  }
   if (xor(is.na(opts$ply_origin_x), is.na(opts$ply_origin_y))) {
     stop("Internal PLY origin coordinates must be supplied together.")
   }

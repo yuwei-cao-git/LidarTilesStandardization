@@ -130,9 +130,10 @@ for (attr_nm in all_attr_names) {
       # only consider tiles where this attribute has at least one non‑NA value
       if (isTRUE(st$n > 0)) {
         # here we check for exactly 0; if you want a tolerance use abs(...) < eps
-        if (!(st$average == 0 && st$stddev == 0)) {
+        # if (!(st$average == 0 && st$stddev == 0)) {
+        if (!isTRUE(st$average == 0 && st$stddev == 0)) {
           all_zero <- FALSE
-          break
+          # break
         }
       }
     }
@@ -179,22 +180,26 @@ tile_polys <- Map(
   names(files_info)
 )
 
-#TODO: add 1 m buffers as safety margins
+# Check hull geometry without shrinking or expanding small plot polygons.
 
 if (homogeneous_crs) {
   # bind to one sf with a "tile" attribute
   tiles_sf <- do.call(rbind, tile_polys)
 
   # overlaps (true overlap, not just touching)
-  ov_mat <- sf::st_overlaps(sf::st_buffer(tiles_sf,-1), tiles_sf, sparse = FALSE)
+  # Direct interior intersection: overlap OR containment, but not boundary touching.
+  ov_mat <- sf::st_intersects(tiles_sf, tiles_sf, sparse = FALSE) &
+    !sf::st_touches(tiles_sf, tiles_sf, sparse = FALSE)
   diag(ov_mat) <- FALSE
   any_overlap <- any(ov_mat)
 
   # disjoint?
-  disj_mat <- sf::st_disjoint(sf::st_buffer(tiles_sf,100), tiles_sf, sparse = FALSE)
+  # Proximity check without buffering; distance in sf/CRS units.
+  near_mat <- sf::st_is_within_distance(tiles_sf, tiles_sf, dist = 100, sparse = FALSE)
+  disj_mat <- !near_mat
   diag(disj_mat) <- TRUE
   all_disjoint <- all(disj_mat)
-  any_disjoint <- any(!apply(disj_mat,1,any))
+  any_disjoint <- any(rowSums(!disj_mat) == 0L)
 } else {
   any_overlap <- NA
   all_disjoint <- NA

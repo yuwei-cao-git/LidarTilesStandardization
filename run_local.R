@@ -121,6 +121,10 @@ process_one <- function(filepath) {
     stop("Refusing to overwrite the input file: ", filepath)
   }
   plypath <- file.path(output_folder, paste0(fname, ".ply"))
+  skip_path <- file.path(output_folder, paste0(fname, ".skip.json"))
+  if (!opts$overwrite && file.exists(skip_path)) {
+    stop("Existing skip record (use --overwrite to reprocess): ", skip_path)
+  }
   if (!opts$overwrite && opts$export_ply && file.exists(plypath)) {
     stop("PLY output already exists (use --overwrite): ", plypath)
   }
@@ -131,6 +135,84 @@ process_one <- function(filepath) {
     stop("Log already exists; use --overwrite to replace.")
   }
 
+  # Plot modes intentionally bypass upstream single-file coordinate repair:
+  # raw plots must retain original elevations until CSF + KNN-IDW normalization,
+  # while pre-normalized plots must preserve the Z values already computed.
+  # Cropped plots can lack CRS metadata; NEVER invent a CRS or subtract min(Z).
+  if (opts$raw_plots || opts$pre_normalized_plots) {
+    las <- lidR::readLAS(filepath)
+    if (is.null(las)) stop("Unreadable plot: ", filepath)
+    input_count <- nrow(las@data)
+
+    # Skip sparse plots BEFORE SOR, CSF, or normalization. This applies only
+    # to --raw-plots and --pre-normalized-plots, not to normal tile processing.
+    # An input with exactly --min-points points is still processed.
+    if (opts$min_points > 0L && input_count < opts$min_points) {
+      if (opts$overwrite) {
+        for (old in c(target, metapath, plypath,
+                      file.path(output_folder, paste0(fname, ".log.jsonl")))) {
+          if (file.exists(old)) unlink(old)
+        }
+      }
+      skip_record <- list(
+        status = "skipped",
+        reason = "too_few_input_points",
+        input_file = basename(filepath),
+        input_points = as.integer(input_count),
+        min_points = as.integer(opts$min_points),
+        preprocessing_applied = FALSE,
+        laz_ply_created = FALSE
+      )
+      write_json_atomic(skip_record, skip_path)
+      message(sprintf("SKIPPED %s: %d input points < %d minimum; no LAZ/PLY created.",
+                      basename(filepath), input_count, opts$min_points))
+      return(list(file = basename(filepath), success = TRUE, skipped = TRUE,
+                  status = "skipped", skip_reason = skip_record$reason,
+                  input_points = as.integer(input_count),
+                  min_points = as.integer(opts$min_points), skip_report = skip_path))
+    }
+    if (input_count == 0L) stop("Empty plot (min-points disabled): ", filepath)
+    # A previously skipped plot can be reprocessed with --overwrite.
+    if (file.exists(skip_path)) unlink(skip_path)
+    input_z_range <- range(las@data$Z)
+    if (opts$sor || opts$ground_classify || opts$normalize != "none") {
+      processed <- process_las(
+        las, sor = opts$sor, sor_k = opts$sor_k, sor_m = opts$sor_m,
+        ground_classify = opts$ground_classify, normalize = opts$normalize,
+        max_sor_removed = opts$max_sor_removed
+      )
+      las <- processed$las
+      report <- processed$report
+    } else {
+      report <- list(points_before = as.integer(input_count),
+                     points_after = as.integer(input_count),
+                     sor = list(enabled = FALSE, points_removed = 0L),
+                     ground_classification = list(enabled = FALSE),
+                     normalization = list(method = if (opts$pre_normalized_plots) "already_normalized" else "none",
+                                          applied = FALSE),
+                     negative_heights = count_negative_z(las@data$Z))
+    }
+    temp <- tempfile(pattern = ".tmp_plot_", tmpdir = output_folder, fileext = ".laz")
+    on.exit(unlink(temp), add = TRUE)
+    lidR::writeLAS(las, temp)
+    verify <- lidR::readLAS(temp)
+    if (is.null(verify) || nrow(verify@data) != nrow(las@data)) {
+      stop("Failed to verify output LAZ: ", filepath)
+    }
+    rm(verify)
+    if (file.exists(target)) unlink(target)
+    if (!file.rename(temp, target)) stop("Could not write processed plot: ", target)
+    report$input_pre_normalized <- opts$pre_normalized_plots
+    report$input_raw_plots <- opts$raw_plots
+    metadata <- list(input_pre_normalized = opts$pre_normalized_plots,
+                     input_raw_plots = opts$raw_plots,
+                     upstream_single_file_checks_skipped = TRUE,
+                     source_file = basename(filepath),
+                     input_points = as.integer(input_count),
+                     input_z_range = as.numeric(input_z_range),
+                     output_points = as.integer(nrow(las@data)))
+    write_json_atomic(metadata, metapath)
+  } else {
   # Original single-file validation/standardization, including CRS/extra-bytes.
   run_upstream("run_single.R", target_env = environment())
   if (!file.exists(target)) stop("The upstream standardizer did not produce: ", target)
@@ -162,6 +244,7 @@ process_one <- function(filepath) {
                    normalization = list(method = "none", applied = FALSE),
                    negative_heights = count_negative_z(las@data$Z))
   }
+  } # end original upstream standardization (not used for plot modes)
   ply_report <- list(enabled = FALSE)
   if (opts$export_ply) {
     # In a collection, use one common XY centre so tile placement survives.
@@ -177,7 +260,8 @@ process_one <- function(filepath) {
     ply_report <- write_xyz_ply(
       las, plypath, xy_origin = xy_mode,
       origin_x = unname(origin[[1L]]), origin_y = unname(origin[[2L]]),
-      normalization = opts$normalize, overwrite = opts$overwrite
+      normalization = opts$normalize, overwrite = opts$overwrite,
+      input_pre_normalized = opts$pre_normalized_plots
     )
   }
   metadata <- if (file.exists(metapath)) jsonlite::fromJSON(metapath, simplifyVector = FALSE) else list()
@@ -189,7 +273,7 @@ process_one <- function(filepath) {
   write_json_atomic(metadata, metapath)
   list(file = basename(filepath), output = target, points_before_processing = report$points_before,
        points_after_processing = report$points_after, sor_removed = report$sor$points_removed,
-       normalization = opts$normalize,
+       normalization = if (opts$pre_normalized_plots) "already_normalized" else opts$normalize,
        ply = if (opts$export_ply) plypath else NULL, success = TRUE)
 }
 
@@ -215,28 +299,83 @@ collection_center_from_hulls <- function(infos) {
   out
 }
 
+
+# Read collection-wide XY extents from LAS headers only. Does not load point
+# clouds or construct polygon footprints (safer for cropped small plots).
+collection_center_from_headers <- function(files, require_same_crs = FALSE) {
+  extents <- lapply(files, function(filepath) tryCatch({
+    hdr <- lidR::readLASheader(filepath)
+    bbox <- sf::st_bbox(hdr)
+    values <- as.numeric(bbox[c("xmin", "ymin", "xmax", "ymax")])
+    if (length(values) != 4L || any(!is.finite(values)) ||
+        values[[3]] < values[[1]] || values[[4]] < values[[2]]) {
+      stop("Invalid LAS header XY bounding box: ", filepath)
+    }
+    crs <- sf::st_crs(hdr)
+    crs_label <- if (!is.na(crs) && !is.na(crs$epsg)) {
+      paste0("EPSG:", crs$epsg)
+    } else if (!is.na(crs) && !is.na(crs$wkt)) {
+      crs$wkt
+    } else "UNKNOWN"
+    list(box = values, crs = crs_label)
+  }, error = function(e) {
+    warning("Cannot use LAS header for collection centre (worker will still attempt it): ",
+            basename(filepath), ": ", conditionMessage(e), call. = FALSE)
+    NULL
+  }))
+  extents <- Filter(Negate(is.null), extents)
+  if (!length(extents)) stop("No valid LAS/LAZ headers from which to calculate XY collection centre.")
+  labels <- unique(vapply(extents, `[[`, character(1), "crs"))
+  if (require_same_crs && length(labels) > 1L) {
+    stop("Multiple CRS detected in plots; shared XY shift would be invalid. ",
+         "Convert to a common CRS, or use --ply-xy-origin file.")
+  }
+  if (require_same_crs && identical(labels, "UNKNOWN")) {
+    warning("All plots lack an assigned CRS; assuming the same projected XY system ",
+            "for shared PLY centring. Verify the source coordinates.", call. = FALSE)
+  }
+  left <- min(vapply(extents, function(z) z$box[[1]], numeric(1)))
+  bottom <- min(vapply(extents, function(z) z$box[[2]], numeric(1)))
+  right <- max(vapply(extents, function(z) z$box[[3]], numeric(1)))
+  top <- max(vapply(extents, function(z) z$box[[4]], numeric(1)))
+  c(x = left + (right - left) / 2, y = bottom + (top - bottom) / 2)
+}
+
 if (opts$method == "single_file") {
   result <- process_one(input_path)
-  cat("Completed: ", result$output, "\n", sep = "")
-  if (opts$export_ply) cat("PLY: ", result$ply, "\n", sep = "")
+  if (isTRUE(result$skipped)) {
+    cat(sprintf("SKIPPED: %s (%d input points < %d minimum)\n",
+                result$file, result$input_points, result$min_points))
+  } else {
+    cat("Completed: ", result$output, "\n", sep = "")
+    if (opts$export_ply) cat("PLY: ", result$ply, "\n", sep = "")
+  }
 } else {
   files <- list.files(input_path, pattern = "\\.la[sz]$", ignore.case = TRUE, full.names = TRUE)
   if (!length(files)) stop("No .las/.laz files found in collection directory.")
   bases <- tolower(sub("\\.la[sz]$", "", basename(files), ignore.case = TRUE))
   if (anyDuplicated(bases)) stop("Duplicate LAS/LAZ basenames would collide in output. Rename input files.")
 
-  # Run the original collection check once (read-only, currently serial).
-  f <- input_path
-  run_upstream("run_collection.R", target_env = environment())
-  cat("Upstream collection check written: ", file.path(output_folder, "collection_summary.json"), "\n", sep = "")
+  # The original report was designed for tiles. Plot mode uses LAS headers
+  # instead: some cropped plot convex hulls cause GEOS topology errors.
+  plot_mode <- opts$raw_plots || opts$pre_normalized_plots
+  if (!plot_mode) {
+    f <- input_path
+    run_upstream("run_collection.R", target_env = environment())
+    cat("Upstream collection check written: ", file.path(output_folder, "collection_summary.json"), "\n", sep = "")
+  } else {
+    cat("Plot collection: bypassing upstream tile geometry checks; files will be processed independently.\n")
+  }
   if (opts$collection_action == "standardize") {
     xy_mode <- if (opts$ply_xy_origin == "auto") "collection" else opts$ply_xy_origin
-    if (opts$export_ply && xy_mode == "collection" && !isTRUE(homogeneous_crs)) {
+    if (!plot_mode && opts$export_ply && xy_mode == "collection" && !isTRUE(homogeneous_crs)) {
       stop("Shared collection PLY XY origin requires a homogeneous source CRS. ",
            "Reproject inputs to a common metric CRS or use --ply-xy-origin file.")
     }
     collection_xy_origin <- if (opts$export_ply && xy_mode == "collection") {
-      collection_center_from_hulls(files_info)
+      if (plot_mode) {
+        collection_center_from_headers(files, require_same_crs = TRUE)
+      } else collection_center_from_hulls(files_info)
     } else c(x = NA_real_, y = NA_real_)
     # The original collection script leaves its last loaded LAS in 'las'.
     # Discard it before launching multiple memory-intensive worker processes.
@@ -273,6 +412,9 @@ if (opts$method == "single_file") {
         ground_classify = opts$ground_classify,
         max_sor_removed = opts$max_sor_removed,
         normalize = opts$normalize,
+        pre_normalized_plots = opts$pre_normalized_plots,
+        raw_plots = opts$raw_plots,
+        min_points = opts$min_points,
         overwrite = opts$overwrite,
         removeable_attributes = opts$removeable_attributes,
         export_ply = opts$export_ply,
@@ -287,7 +429,9 @@ if (opts$method == "single_file") {
       for (j in seq_along(results)) {
         z <- results[[j]]
         cat(sprintf("[%d/%d] %s: %s\n", j, length(files), z$file,
-                    if (isTRUE(z$success)) "OK" else paste0("FAILED (", z$error, ")")))
+                    if (isTRUE(z$skipped)) {
+                      sprintf("SKIPPED (%s < %s input points)", z$input_points, z$min_points)
+                    } else if (isTRUE(z$success)) "OK" else paste0("FAILED (", z$error, ")")))
       }
     }
 
@@ -308,12 +452,17 @@ if (opts$method == "single_file") {
     }
     write_json_atomic(list(
       source_directory = input_path,
-      upstream_collection_summary = "collection_summary.json",
-      upstream_summary_is_pre_processing = TRUE,
+      upstream_collection_summary = if (plot_mode) NULL else "collection_summary.json",
+      upstream_summary_is_pre_processing = !plot_mode,
+      upstream_collection_checks_skipped = plot_mode,
+      input_pre_normalized = opts$pre_normalized_plots,
+      input_raw_plots = opts$raw_plots,
       requested_files = length(files),
       attempted_files = length(results),
-      processed_files = sum(vapply(results, function(z) isTRUE(z$success), logical(1))),
+      processed_files = sum(vapply(results, function(z) isTRUE(z$success) && !isTRUE(z$skipped), logical(1))),
+      skipped_files = sum(vapply(results, function(z) isTRUE(z$skipped), logical(1))),
       failed_files = failures,
+      min_points = if (plot_mode) opts$min_points else NULL,
       workers_requested = opts$workers,
       workers_used = min(opts$workers, length(files)),
       ply_export = opts$export_ply,

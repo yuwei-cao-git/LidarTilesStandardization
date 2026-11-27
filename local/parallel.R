@@ -12,11 +12,14 @@ run_collection_worker <- function(filepath, config) {
     "--dataset-path", shQuote(filepath),
     "--output-dir", shQuote(config$standardized_dir),
     "--min-density", as.character(config$min_density),
+    "--min-points", as.character(config$min_points),
     "--sor-k", as.character(config$sor_k),
     "--sor-m", sprintf("%.17g", config$sor_m),
     "--max-sor-removed", sprintf("%.17g", config$max_sor_removed),
     "--normalize", config$normalize
   )
+  if (isTRUE(config$pre_normalized_plots)) args <- c(args, "--pre-normalized-plots")
+  if (isTRUE(config$raw_plots)) args <- c(args, "--raw-plots")
   if (config$sor) args <- c(args, "--sor")
   if (config$ground_classify) args <- c(args, "--ground-classify")
   if (config$overwrite) args <- c(args, "--overwrite")
@@ -46,6 +49,21 @@ run_collection_worker <- function(filepath, config) {
                 error = paste0("Rscript exited with status ", status, ". ",
                                paste(recent, collapse = " | ")),
                 log = worker_log))
+  }
+  # A skipped plot intentionally has no LAZ/PLY output. Recognize its
+  # machine-readable skip record instead of incorrectly reporting a failure.
+  skip_path <- file.path(config$standardized_dir, paste0(stem, ".skip.json"))
+  if (file.exists(skip_path)) {
+    skip_info <- tryCatch(jsonlite::fromJSON(skip_path), error = function(e) NULL)
+    if (is.null(skip_info) || !identical(skip_info$status, "skipped") ||
+        !identical(skip_info$reason, "too_few_input_points")) {
+      return(list(file = basename(filepath), success = FALSE,
+                  error = "Invalid or unreadable skip report.", log = worker_log))
+    }
+    return(list(file = basename(filepath), success = TRUE, skipped = TRUE,
+                status = "skipped", input_points = skip_info$input_points,
+                min_points = skip_info$min_points, skip_reason = skip_info$reason,
+                skip_report = skip_path, log = worker_log))
   }
   output <- file.path(config$standardized_dir, paste0(stem, ".laz"))
   ply <- if (config$export_ply) file.path(config$standardized_dir, paste0(stem, ".ply")) else NULL

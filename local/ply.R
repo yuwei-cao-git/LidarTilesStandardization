@@ -4,7 +4,8 @@
 
 write_xyz_ply <- function(las, path, xy_origin = "file", origin_x = NA_real_,
                           origin_y = NA_real_, normalization = "none",
-                          overwrite = FALSE, chunk_size = 100000L) {
+                          overwrite = FALSE, chunk_size = 100000L,
+                          input_pre_normalized = FALSE) {
   points <- if (inherits(las, "LAS")) las@data else if (is.data.frame(las)) las else NULL
   if (is.null(points) || nrow(points) < 1L) {
     stop("PLY export requires a nonempty LAS or XYZ data.frame.")
@@ -86,10 +87,10 @@ write_xyz_ply <- function(las, path, xy_origin = "file", origin_x = NA_real_,
        dtype = "float32", point_stride_bytes = 12L,
        xy_origin = xy_origin, x_origin = as.numeric(origin_x),
        y_origin = as.numeric(origin_y), xy_transform = "subtract_bounding_box_centre",
-       z_method = if (normalization == "ground") "ground_knnidw" else "unchanged",
+       z_method = if (input_pre_normalized) "pre_normalized_input_preserved" else if (normalization == "ground") "ground_knnidw" else "unchanged",
        z_shift = 0,
        negative_z_points = as.integer(sum(points$Z < 0)),
-       warning = if (normalization == "none") {
+       warning = if (normalization == "none" && !input_pre_normalized) {
          "Z is unnormalized input Z; PLY writer does not change it. Use --normalize ground for heights above ground."
        } else NULL)
 }
